@@ -19,7 +19,7 @@ The pak ships its own trimmed FFmpeg 4.4 build in `lib/`, so it plays the same o
 
 ### Internal testing
 
-With `VideoFromHell`, `Leaf`, `Catastrophe`, `Jawaka`, and `mlp1-toolchain` as sibling checkouts, build and explicitly stage the pak:
+Video From Hell needs stock LoongOS, so only Leaf 0.14 stages it; Leaf 1.x on xylem doesn't list or install it. With `VideoFromHell`, `Leaf` (on its `release/0.14` branch), `Catastrophe`, `Jawaka`, and `mlp1-toolchain` as sibling checkouts, build and explicitly stage the pak:
 
 ```sh
 make -C VideoFromHell package-smoke
