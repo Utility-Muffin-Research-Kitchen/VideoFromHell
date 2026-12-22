@@ -1,0 +1,249 @@
+From 14b37299c2474ae9812232f25ed2434a6e8d2de6 Mon Sep 17 00:00:00 2001
+From: UMRK <noreply@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 20:24:19 +0100
+Subject: [PATCH 1/2] avcodec/v4l2_request_hevc: Set the extended SPS RPS
+ controls
+
+The VDPU381 and VDPU346 decoders on Rockchip SoCs parse the slice headers
+themselves and need every short and long term reference picture set of the
+SPS. Without the two EXT_SPS controls they decode with wrong references.
+
+Set both when the driver has them. A set predicted from another one is passed
+as coded, since the driver derives it again: that takes the coded
+used_by_curr_pic_flag and use_delta_flag bits, which the parser now keeps next
+to the derived ones, and delta_idx_minus1 0, which is what it is inferred to
+be in an SPS.
+---
+ libavcodec/hevc/ps.c           |   5 ++
+ libavcodec/hevc/ps.h           |   6 ++
+ libavcodec/v4l2_request_hevc.c | 125 ++++++++++++++++++++++++++++++++-
+ 3 files changed, 135 insertions(+), 1 deletion(-)
+
+diff --git a/libavcodec/hevc/ps.c b/libavcodec/hevc/ps.c
+index 46b3856..89655be 100644
+--- a/libavcodec/hevc/ps.c
++++ b/libavcodec/hevc/ps.c
+@@ -96,6 +96,8 @@ int ff_hevc_decode_short_term_rps(GetBitContext *gb, AVCodecContext *avctx,
+ 
+     rps->used        = 0;
+     rps->rps_predict = 0;
++    rps->used_by_curr_pic_flag = 0;
++    rps->use_delta_flag        = 0;
+ 
+     if (rps != sps->st_rps && sps->nb_st_rps)
+         rps->rps_predict = get_bits1(gb);
+@@ -134,6 +136,9 @@ int ff_hevc_decode_short_term_rps(GetBitContext *gb, AVCodecContext *avctx,
+             if (!used[k])
+                 rps->use_delta = get_bits1(gb);
+ 
++            rps->used_by_curr_pic_flag |= (uint32_t)used[k] << i;
++            rps->use_delta_flag |= (uint32_t)(used[k] || rps->use_delta) << i;
++
+             if (used[k] || rps->use_delta) {
+                 if (i < rps_ridx->num_delta_pocs)
+                     delta_poc = delta_rps + rps_ridx->delta_poc[i];
+diff --git a/libavcodec/hevc/ps.h b/libavcodec/hevc/ps.h
+index d620887..8457eee 100644
+--- a/libavcodec/hevc/ps.h
++++ b/libavcodec/hevc/ps.h
+@@ -76,6 +76,12 @@ typedef struct ShortTermRPS {
+     int32_t delta_poc[32];
+     uint32_t used;
+ 
++    /* used_by_curr_pic_flag[] and use_delta_flag[] as coded when rps_predict
++     * is set, bit j for syntax element j. "used" above is sorted and only
++     * covers the derived entries. */
++    uint32_t used_by_curr_pic_flag;
++    uint32_t use_delta_flag;
++
+     uint8_t delta_idx;
+     uint8_t num_negative_pics;
+     uint8_t num_delta_pocs;
+diff --git a/libavcodec/v4l2_request_hevc.c b/libavcodec/v4l2_request_hevc.c
+index 26cba2c..306b861 100644
+--- a/libavcodec/v4l2_request_hevc.c
++++ b/libavcodec/v4l2_request_hevc.c
+@@ -25,7 +25,35 @@
+ #include "internal.h"
+ #include "v4l2_request.h"
+ 
+-#define V4L2_HEVC_CONTROLS_MAX 6
++#define V4L2_HEVC_CONTROLS_MAX 8
++
++/* Added to the kernel's UAPI in Linux 7.0; older headers lack them. */
++#ifndef V4L2_CID_STATELESS_HEVC_EXT_SPS_ST_RPS
++#define V4L2_CID_STATELESS_HEVC_EXT_SPS_ST_RPS (V4L2_CID_CODEC_STATELESS_BASE + 408)
++#define V4L2_CID_STATELESS_HEVC_EXT_SPS_LT_RPS (V4L2_CID_CODEC_STATELESS_BASE + 409)
++
++#define V4L2_HEVC_EXT_SPS_ST_RPS_FLAG_INTER_REF_PIC_SET_PRED 0x1
++
++struct v4l2_ctrl_hevc_ext_sps_st_rps {
++    __u8  delta_idx_minus1;
++    __u8  delta_rps_sign;
++    __u8  num_negative_pics;
++    __u8  num_positive_pics;
++    __u32 used_by_curr_pic;
++    __u32 use_delta_flag;
++    __u16 abs_delta_rps_minus1;
++    __u16 delta_poc_s0_minus1[16];
++    __u16 delta_poc_s1_minus1[16];
++    __u16 flags;
++};
++
++#define V4L2_HEVC_EXT_SPS_LT_RPS_FLAG_USED_LT 0x1
++
++struct v4l2_ctrl_hevc_ext_sps_lt_rps {
++    __u16 lt_ref_pic_poc_lsb_sps;
++    __u16 flags;
++};
++#endif
+ 
+ typedef struct V4L2RequestContextHEVC {
+     V4L2RequestContext base;
+@@ -34,6 +62,8 @@ typedef struct V4L2RequestContextHEVC {
+     unsigned int max_slice_params;
+     unsigned int max_entry_point_offsets;
+     bool has_scaling_matrix;
++    bool has_ext_sps_st_rps;
++    bool has_ext_sps_lt_rps;
+ } V4L2RequestContextHEVC;
+ 
+ typedef struct V4L2RequestControlsHEVC {
+@@ -42,6 +72,8 @@ typedef struct V4L2RequestControlsHEVC {
+     struct v4l2_ctrl_hevc_pps pps;
+     struct v4l2_ctrl_hevc_decode_params decode_params;
+     struct v4l2_ctrl_hevc_scaling_matrix scaling_matrix;
++    struct v4l2_ctrl_hevc_ext_sps_st_rps ext_sps_st_rps[HEVC_MAX_SHORT_TERM_REF_PIC_SETS];
++    struct v4l2_ctrl_hevc_ext_sps_lt_rps ext_sps_lt_rps[HEVC_MAX_LONG_TERM_REF_PICS];
+     struct v4l2_ctrl_hevc_slice_params slice_params;
+     struct v4l2_ctrl_hevc_slice_params *frame_slice_params;
+     unsigned int allocated_slice_params;
+@@ -361,6 +393,66 @@ static void fill_sps(struct v4l2_ctrl_hevc_sps *ctrl, const HEVCContext *h)
+         ctrl->flags |= V4L2_HEVC_SPS_FLAG_STRONG_INTRA_SMOOTHING_ENABLED;
+ }
+ 
++static void fill_ext_sps_st_rps(struct v4l2_ctrl_hevc_ext_sps_st_rps *ctrl,
++                                const HEVCSPS *sps)
++{
++    for (int i = 0; i < sps->nb_st_rps; i++) {
++        const ShortTermRPS *rps = &sps->st_rps[i];
++        int prev;
++
++        if (rps->rps_predict) {
++            /* delta_idx_minus1 is only coded in slice headers. In an SPS it is
++             * inferred to be 0: the set before this one is the reference. */
++            ctrl[i] = (struct v4l2_ctrl_hevc_ext_sps_st_rps) {
++                .flags = V4L2_HEVC_EXT_SPS_ST_RPS_FLAG_INTER_REF_PIC_SET_PRED,
++                .delta_idx_minus1 = 0,
++                .delta_rps_sign = rps->delta_rps_sign,
++                .abs_delta_rps_minus1 = rps->abs_delta_rps - 1,
++                .num_negative_pics = rps->num_negative_pics,
++                .num_positive_pics = rps->num_delta_pocs - rps->num_negative_pics,
++                .used_by_curr_pic = rps->used_by_curr_pic_flag,
++                .use_delta_flag = rps->use_delta_flag,
++            };
++            continue;
++        }
++
++        ctrl[i] = (struct v4l2_ctrl_hevc_ext_sps_st_rps) {
++            .num_negative_pics = rps->num_negative_pics,
++            .num_positive_pics = rps->num_delta_pocs - rps->num_negative_pics,
++            .used_by_curr_pic = rps->used,
++            /* Not coded for such a set, and inferred to be 1. It also keeps an
++             * empty first set from being all zero, which rkvdec takes for the
++             * tables it already has. */
++            .use_delta_flag = 0xffff,
++        };
++
++        prev = 0;
++        for (int j = 0; j < rps->num_negative_pics; j++) {
++            ctrl[i].delta_poc_s0_minus1[j] = prev - rps->delta_poc[j] - 1;
++            prev = rps->delta_poc[j];
++        }
++
++        prev = 0;
++        for (int j = rps->num_negative_pics; j < rps->num_delta_pocs; j++) {
++            ctrl[i].delta_poc_s1_minus1[j - rps->num_negative_pics] =
++                rps->delta_poc[j] - prev - 1;
++            prev = rps->delta_poc[j];
++        }
++    }
++}
++
++static void fill_ext_sps_lt_rps(struct v4l2_ctrl_hevc_ext_sps_lt_rps *ctrl,
++                                const HEVCSPS *sps)
++{
++    for (int i = 0; i < sps->num_long_term_ref_pics_sps; i++) {
++        ctrl[i] = (struct v4l2_ctrl_hevc_ext_sps_lt_rps) {
++            .lt_ref_pic_poc_lsb_sps = sps->lt_ref_pic_poc_lsb_sps[i],
++            .flags = (sps->used_by_curr_pic_lt & (1U << i)) ?
++                     V4L2_HEVC_EXT_SPS_LT_RPS_FLAG_USED_LT : 0,
++        };
++    }
++}
++
+ static int v4l2_request_hevc_start_frame(AVCodecContext *avctx,
+                                          av_unused const AVBufferRef *buf_ref,
+                                          av_unused const uint8_t *buffer,
+@@ -379,6 +471,10 @@ static int v4l2_request_hevc_start_frame(AVCodecContext *avctx,
+         return ret;
+ 
+     fill_sps(&controls->sps, h);
++    if (ctx->has_ext_sps_st_rps)
++        fill_ext_sps_st_rps(controls->ext_sps_st_rps, sps);
++    if (ctx->has_ext_sps_lt_rps)
++        fill_ext_sps_lt_rps(controls->ext_sps_lt_rps, sps);
+     fill_decode_params(&controls->decode_params, h);
+ 
+     if (ctx->has_scaling_matrix) {
+@@ -537,6 +633,24 @@ static int v4l2_request_hevc_queue_decode(AVCodecContext *avctx, bool last_slice
+         };
+     }
+ 
++    if (ctx->has_ext_sps_st_rps && controls->sps.num_short_term_ref_pic_sets) {
++        control[count++] = (struct v4l2_ext_control) {
++            .id = V4L2_CID_STATELESS_HEVC_EXT_SPS_ST_RPS,
++            .ptr = controls->ext_sps_st_rps,
++            .size = sizeof(*controls->ext_sps_st_rps) *
++                    controls->sps.num_short_term_ref_pic_sets,
++        };
++    }
++
++    if (ctx->has_ext_sps_lt_rps && controls->sps.num_long_term_ref_pics_sps) {
++        control[count++] = (struct v4l2_ext_control) {
++            .id = V4L2_CID_STATELESS_HEVC_EXT_SPS_LT_RPS,
++            .ptr = controls->ext_sps_lt_rps,
++            .size = sizeof(*controls->ext_sps_lt_rps) *
++                    controls->sps.num_long_term_ref_pics_sps,
++        };
++    }
++
+     if (ctx->max_slice_params && controls->num_slice_params) {
+         control[count++] = (struct v4l2_ext_control) {
+             .id = V4L2_CID_STATELESS_HEVC_SLICE_PARAMS,
+@@ -652,6 +766,12 @@ static int v4l2_request_hevc_post_frames_ctx(AVCodecContext *avctx)
+     struct v4l2_query_ext_ctrl slice_params = {
+         .id = V4L2_CID_STATELESS_HEVC_SLICE_PARAMS,
+     };
++    struct v4l2_query_ext_ctrl ext_sps_st_rps = {
++        .id = V4L2_CID_STATELESS_HEVC_EXT_SPS_ST_RPS,
++    };
++    struct v4l2_query_ext_ctrl ext_sps_lt_rps = {
++        .id = V4L2_CID_STATELESS_HEVC_EXT_SPS_LT_RPS,
++    };
+ 
+     ctx->decode_mode = ff_v4l2_request_query_control_default_value(avctx,
+                                         V4L2_CID_STATELESS_HEVC_DECODE_MODE);
+@@ -692,6 +812,9 @@ static int v4l2_request_hevc_post_frames_ctx(AVCodecContext *avctx)
+     else
+         ctx->max_slice_params = 0;
+ 
++    ctx->has_ext_sps_st_rps = !ff_v4l2_request_query_control(avctx, &ext_sps_st_rps);
++    ctx->has_ext_sps_lt_rps = !ff_v4l2_request_query_control(avctx, &ext_sps_lt_rps);
++
+     av_log(ctx, AV_LOG_VERBOSE, "%s-based decoder with SLICE_PARAMS=%u, "
+            "ENTRY_POINT_OFFSETS=%u and SCALING_MATRIX=%d controls\n",
+           ctx->decode_mode == V4L2_STATELESS_HEVC_DECODE_MODE_SLICE_BASED ? "slice" : "frame",
+-- 
+2.98.0
+

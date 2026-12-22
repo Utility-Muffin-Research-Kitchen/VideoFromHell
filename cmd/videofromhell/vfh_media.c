@@ -64,7 +64,7 @@ static int vfh_media_year_from_metadata(AVDictionary *metadata) {
 static void vfh_media_copy_codec_name(const AVCodecParameters *parameters,
                                       char *out, size_t out_size) {
     if (!parameters || !out || out_size == 0) return;
-    AVCodec *codec = avcodec_find_decoder(parameters->codec_id);
+    const AVCodec *codec = avcodec_find_decoder(parameters->codec_id);
     if (codec && codec->name) snprintf(out, out_size, "%s", codec->name);
 }
 
@@ -203,7 +203,7 @@ static SDL_Surface *vfh_media_decode_attached_picture(AVFormatContext *format,
         AVStream *stream = format->streams[i];
         if (!stream || !(stream->disposition & AV_DISPOSITION_ATTACHED_PIC) ||
             !stream->codecpar) continue;
-        AVCodec *codec = avcodec_find_decoder(stream->codecpar->codec_id);
+        const AVCodec *codec = avcodec_find_decoder(stream->codecpar->codec_id);
         AVCodecContext *context = codec ? avcodec_alloc_context3(codec) : NULL;
         AVFrame *frame = context ? av_frame_alloc() : NULL;
         SDL_Surface *surface = NULL;
@@ -274,7 +274,11 @@ SDL_Surface *vfh_media_decode_poster(const char *path, int max_dimension,
     AVFrame *frame = NULL;
     AVPacket *packet = NULL;
     SDL_Surface *poster = NULL;
+#if LIBAVFORMAT_VERSION_MAJOR >= 59
+    const AVCodec *codec = NULL;
+#else
     AVCodec *codec = NULL;
+#endif
     int video_stream = -1;
 
     if (out_status) *out_status = VFH_MEDIA_POSTER_ERROR;

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate the Video From Hell MLP1 package and archive."""
+"""Validate a Video From Hell package and its archive."""
 
 import argparse
 import hashlib
@@ -14,12 +14,21 @@ def fail(message: str) -> None:
     raise SystemExit(f"package-smoke: {message}")
 
 
-FFMPEG_LIBS = {
+MLP1_LIBS = {
     "libavformat.so.58", "libavcodec.so.58", "libavutil.so.56",
     "libswresample.so.3", "libswscale.so.5",
 }
-# MPP stays the firmware's, so the binary keeps /usr/lib after its own lib/.
-BINARY_RUNPATH = "$ORIGIN/../lib:/usr/lib"
+XYLEM_LIBS = {
+    "libavformat.so.62", "libavcodec.so.62", "libavutil.so.60",
+    "libswresample.so.6", "libswscale.so.9",
+}
+# On stock LoongOS MPP stays the firmware's, so the binary keeps /usr/lib after
+# its own lib/. xylem has no MPP.
+PLATFORMS = {
+    "mlp1": (MLP1_LIBS, "$ORIGIN/../lib:/usr/lib", True),
+    "mlp1-xylem": (XYLEM_LIBS, "$ORIGIN/../lib", False),
+    "rgdsplus-xylem": (XYLEM_LIBS, "$ORIGIN/../lib", False),
+}
 
 
 def elf_dynamic(path: pathlib.Path) -> tuple[list[str], str | None]:
@@ -27,6 +36,8 @@ def elf_dynamic(path: pathlib.Path) -> tuple[list[str], str | None]:
     data = path.read_bytes()
     if data[:4] != b"\x7fELF" or data[4] != 2 or data[5] != 1:
         fail(f"{path.name} is not a little-endian ELF64 file")
+    if struct.unpack_from("<H", data, 18) != (183,):
+        fail(f"{path.name} is not built for AArch64")
     shoff, = struct.unpack_from("<Q", data, 0x28)
     shentsize, shnum = struct.unpack_from("<HH", data, 0x3A)
     sections = [struct.unpack_from("<IIQQQQIIQQ", data, shoff + i * shentsize) for i in range(shnum)]
@@ -48,16 +59,20 @@ def elf_dynamic(path: pathlib.Path) -> tuple[list[str], str | None]:
     fail(f"{path.name} has no dynamic section")
 
 
-def check_ffmpeg_runtime(package: pathlib.Path, binary_path: pathlib.Path) -> None:
+def check_ffmpeg_runtime(package: pathlib.Path, binary_path: pathlib.Path, platform: str) -> None:
+    libs, binary_runpath, mpp = PLATFORMS[platform]
     lib_dir = package / "lib"
     shipped = {path.name for path in lib_dir.iterdir()} if lib_dir.is_dir() else set()
-    if shipped != FFMPEG_LIBS:
-        fail(f"lib/ must hold exactly {sorted(FFMPEG_LIBS)}, found {sorted(shipped)}")
+    if shipped != libs:
+        fail(f"lib/ must hold exactly {sorted(libs)}, found {sorted(shipped)}")
     if not (package / "licenses" / "FFmpeg" / "COPYING.LGPLv2.1").is_file():
         fail("missing licenses/FFmpeg/COPYING.LGPLv2.1")
     if not (package / "licenses" / "FFmpeg" / "FFMPEG-SOURCE.txt").is_file():
         fail("missing licenses/FFmpeg/FFMPEG-SOURCE.txt")
-    objects = [(binary_path, BINARY_RUNPATH)] + [(lib_dir / name, "$ORIGIN") for name in sorted(shipped)]
+    needed, _runpath = elf_dynamic(binary_path)
+    if ("librockchip_mpp.so.1" in needed) != mpp:
+        fail(f"{binary_path.name} {'does not link' if mpp else 'links'} librockchip_mpp.so.1")
+    objects = [(binary_path, binary_runpath)] + [(lib_dir / name, "$ORIGIN") for name in sorted(shipped)]
     for path, wanted in objects:
         needed, runpath = elf_dynamic(path)
         if runpath != wanted:
@@ -72,6 +87,7 @@ def main() -> None:
     parser.add_argument("--package", required=True)
     parser.add_argument("--archive", required=True)
     parser.add_argument("--version", required=True)
+    parser.add_argument("--platform", default="mlp1", choices=PLATFORMS)
     args = parser.parse_args()
 
     package = pathlib.Path(args.package)
@@ -88,11 +104,17 @@ def main() -> None:
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if manifest.get("pak_version") != args.version:
         fail(f"manifest version {manifest.get('pak_version')!r} != {args.version!r}")
-    if manifest.get("platform") != "mlp1":
-        fail("manifest platform must be mlp1")
+    if manifest.get("platform") != args.platform:
+        fail(f"manifest platform must be {args.platform}")
+    if args.platform.endswith("-xylem"):
+        board = args.platform.removesuffix("-xylem")
+        if f'PLATFORM="${{PLATFORM:-{board}}}"' not in launch_path.read_text(encoding="utf-8"):
+            fail(f"launch.sh must default PLATFORM to {board}")
+        if not list((package / "licenses" / "FFmpeg").glob("*.patch")):
+            fail("the patches of the modified FFmpeg are missing from licenses/FFmpeg/")
     if binary_path.read_bytes()[:4] != b"\x7fELF":
         fail("videofromhell is not an ELF binary")
-    check_ffmpeg_runtime(package, binary_path)
+    check_ffmpeg_runtime(package, binary_path, args.platform)
     if not archive.is_file():
         fail("archive is missing")
 
