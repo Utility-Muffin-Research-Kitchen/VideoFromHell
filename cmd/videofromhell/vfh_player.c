@@ -44,8 +44,13 @@
    one refresh and none at the next. A little patience shows both. */
 #if defined(PLATFORM_XYLEM)
 #define VFH_LATE_TOLERANCE 0.010
+/* The time from taking a picture to the panel showing it: our own swap, then
+   the compositor's next refresh. Measured against the sound, pictures were 41 ms
+   late without it. */
+#define VFH_DISPLAY_LEAD 0.035
 #else
 #define VFH_LATE_TOLERANCE 0.0
+#define VFH_DISPLAY_LEAD 0.0
 #endif
 /* Frames the hardware may fail on within one run of good ones before software
    takes the film over. */
@@ -369,6 +374,11 @@ static double vfh_clock(vfh_player *player) {
     return seconds < 0.0 ? 0.0 : seconds;
 }
 
+/* The film time that a picture taken now will be seen at. */
+static double vfh_picture_clock(vfh_player *player) {
+    return vfh_clock(player) + VFH_DISPLAY_LEAD;
+}
+
 static void vfh_set_wall_anchor(vfh_player *player, double seconds) {
     pthread_mutex_lock(&player->state_mutex);
     player->wall_anchor_seconds = seconds;
@@ -604,7 +614,10 @@ static void *vfh_video_thread_main(void *opaque) {
 #if defined(PLATFORM_XYLEM)
         if (atomic_load(&player->hardware)) {
             const char *trouble = vfh_video_hardware_trouble(player, &errors_seen, &good_since);
-            if (trouble && !vfh_video_use_software(player, trouble)) break;
+            if (trouble && !vfh_video_use_software(player, trouble)) {
+                atomic_store(&player->video_done, true);
+                break;
+            }
         }
 #endif
     }
@@ -1109,7 +1122,7 @@ bool vfh_player_take_due_video_frame(vfh_player *player, AVFrame **out_frame,
     if (out_frame) *out_frame = NULL;
     if (out_pts) *out_pts = 0.0;
     if (!player || !out_frame) return false;
-    double clock = vfh_clock(player);
+    double clock = vfh_picture_clock(player);
     unsigned long generation = atomic_load(&player->generation);
     AVFrame *chosen = NULL;
     double chosen_pts = 0.0;
@@ -1150,7 +1163,7 @@ bool vfh_player_take_due_video_frame(vfh_player *player, AVFrame **out_frame,
 
 double vfh_player_next_frame_in(vfh_player *player) {
     if (!player || atomic_load(&player->paused)) return -1.0;
-    double clock = vfh_clock(player);
+    double clock = vfh_picture_clock(player);
     unsigned long generation = atomic_load(&player->generation);
     double wait = -1.0;
     pthread_mutex_lock(&player->video_frames.mutex);
