@@ -17,6 +17,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <pthread.h>
 
 #include <libavutil/pixfmt.h>
@@ -1922,9 +1923,12 @@ static void vfh_log_playback_stats(vfh_browser *browser) {
     browser->stats_ms = now;
     vfh_player_stats stats;
     vfh_player_get_stats(browser->player, &stats);
-    fprintf(stderr, "vfh-stats ms=%u pos=%.3f hw=%d decoded=%lu shown=%lu dropped=%lu "
+    struct timespec clock = { 0 };
+    clock_gettime(CLOCK_MONOTONIC, &clock);
+    fprintf(stderr, "vfh-stats at=%.3f pos=%.3f hw=%d decoded=%lu shown=%lu dropped=%lu "
                     "errors=%lu queued=%d late_ms=%.1f\n",
-            now, vfh_player_position(browser->player), stats.hardware, stats.decoded,
+            (double)clock.tv_sec + (double)clock.tv_nsec / 1e9,
+            vfh_player_position(browser->player), stats.hardware, stats.decoded,
             stats.shown, stats.dropped, stats.errors, stats.queued,
             stats.worst_lateness * 1000.0);
 }

@@ -115,6 +115,7 @@ make -C VideoFromHell media-fixture-smoke-mlp1
 - `0001-v4l2-request.patch`: the V4L2 Request API decoders by Jonas Karlman, Jernej Skrabec and Boris Brezillon, not merged in FFmpeg yet.
 - `0002-v4l2-request-hevc-ext-sps-rps.patch`: gives the kernel the reference picture sets that the RK3566 and RK3568 decoder needs for HEVC.
 - `0003-v4l2-request-flag-failed-frames.patch`: reports a frame the hardware failed on, so the player can change to software.
+- `0004-v4l2-request-h264-monochrome.patch`: leaves black-and-white H.264 to software, because the hardware doesn't fill in its color planes.
 
 `make decode-check-xylem` builds `build/mlp1-xylem/bin/vfh-decode-check`, a test tool that decodes a file or a raw H.264 or HEVC stream through the player's hardware path and prints the MD5 of its pictures, to compare with a conformance stream's. Like the tools above, it runs from a `bin/` directory next to the pak's `lib/`. To see how playback keeps up in the app itself, start it with `VFH_PLAYBACK_STATS=1`; it then logs the frames shown, dropped, and late once a second.
 

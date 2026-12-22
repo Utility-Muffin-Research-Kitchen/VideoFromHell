@@ -1,8 +1,7 @@
 From 14b37299c2474ae9812232f25ed2434a6e8d2de6 Mon Sep 17 00:00:00 2001
 From: UMRK <noreply@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 20:24:19 +0100
-Subject: [PATCH 1/2] avcodec/v4l2_request_hevc: Set the extended SPS RPS
- controls
+Subject: [PATCH] avcodec/v4l2_request_hevc: Set the extended SPS RPS controls
 
 The VDPU381 and VDPU346 decoders on Rockchip SoCs parse the slice headers
 themselves and need every short and long term reference picture set of the

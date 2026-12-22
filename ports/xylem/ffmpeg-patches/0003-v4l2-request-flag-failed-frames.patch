@@ -1,8 +1,7 @@
 From c1399c945c6a231f5337cf77362c9e145e420a15 Mon Sep 17 00:00:00 2001
 From: UMRK <noreply@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 20:24:20 +0100
-Subject: [PATCH 2/2] avcodec/v4l2_request: Flag frames the driver failed to
- decode
+Subject: [PATCH] avcodec/v4l2_request: Flag frames the driver failed to decode
 
 The kernel returns such a CAPTURE buffer with V4L2_BUF_FLAG_ERROR. Pass that
 on as AV_FRAME_FLAG_CORRUPT, so an application can fall back to software
