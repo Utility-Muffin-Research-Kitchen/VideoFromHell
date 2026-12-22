@@ -25,11 +25,37 @@
 #include <libswresample/swresample.h>
 #include <libswscale/swscale.h>
 
+/* mlp1 (stock LoongOS) decodes in hardware through MPP, xylem through V4L2. */
+#if defined(PLATFORM_XYLEM)
+#include "vfh_v4l2.h"
+#else
 #include "vfh_mpp.h"
+#endif
 
 #define VFH_PACKET_QUEUE_BYTES (2u * 1024u * 1024u)
 #define VFH_PACKET_QUEUE_ITEMS 96
 #define VFH_FRAME_QUEUE_ITEMS 6
+/* Hardware frames are the decoder's own buffers, about 12 MB each at 4K, and it
+   holds up to 16 more for reference. The decoder is far faster than playback,
+   so a short queue is enough. */
+#define VFH_HARDWARE_QUEUE_ITEMS 4
+/* How late a due picture may be before the one after it replaces it. The screen
+   refreshes on its own beat, so at 60 frames a second two pictures are due at
+   one refresh and none at the next. A little patience shows both. */
+#if defined(PLATFORM_XYLEM)
+#define VFH_LATE_TOLERANCE 0.010
+/* The time from taking a picture to the panel showing it: our own swap, then
+   the compositor's next refresh. Measured against the sound, pictures were 41 ms
+   late without it. */
+#define VFH_DISPLAY_LEAD 0.035
+#else
+#define VFH_LATE_TOLERANCE 0.0
+#define VFH_DISPLAY_LEAD 0.0
+#endif
+/* Frames the hardware may fail on within one run of good ones before software
+   takes the film over. */
+#define VFH_HARDWARE_FAILURES_MAX 3
+#define VFH_HARDWARE_GOOD_RUN 120
 
 typedef enum {
     VFH_AUDIO_ROUTE_SPEAKER = 0,
@@ -69,6 +95,7 @@ typedef struct {
     vfh_frame_item *head;
     vfh_frame_item *tail;
     int count;
+    int limit;
     bool closed;
 } vfh_frame_queue;
 
@@ -76,7 +103,9 @@ struct vfh_player {
     AVFormatContext *format;
     AVCodecContext *video_codec;
     AVCodecContext *audio_codec;
+#if !defined(PLATFORM_XYLEM)
     vfh_mpp_decoder *mpp;
+#endif
     SwrContext *resampler;
     int video_stream;
     int audio_stream;
@@ -121,6 +150,17 @@ struct vfh_player {
     pthread_mutex_t seek_mutex;
     bool seek_pending;
     double seek_target;
+    /* One seek at a time: the video thread seeks too, when it swaps decoders. */
+    pthread_mutex_t seek_start_mutex;
+
+    bool hardware_allowed;
+    atomic_bool hardware;
+    atomic_bool hardware_unusable;
+    atomic_ulong frames_decoded;
+    atomic_ulong frames_shown;
+    atomic_ulong frames_dropped;
+    atomic_ulong decode_errors;
+    double worst_lateness;      /* main thread only */
 };
 
 static bool vfh_reopen_audio_output(vfh_player *player);
@@ -223,6 +263,7 @@ static bool vfh_packet_queue_get(vfh_packet_queue *queue, vfh_packet_item **out)
 
 static void vfh_frame_queue_init(vfh_frame_queue *queue) {
     memset(queue, 0, sizeof(*queue));
+    queue->limit = VFH_FRAME_QUEUE_ITEMS;
     pthread_mutex_init(&queue->mutex, NULL);
     pthread_cond_init(&queue->not_full, NULL);
 }
@@ -263,7 +304,7 @@ static void vfh_frame_queue_destroy(vfh_frame_queue *queue) {
 static bool vfh_frame_queue_put(vfh_frame_queue *queue, AVFrame *frame,
                                 double pts, unsigned long generation) {
     pthread_mutex_lock(&queue->mutex);
-    while (!queue->closed && queue->count >= VFH_FRAME_QUEUE_ITEMS)
+    while (!queue->closed && queue->count >= queue->limit)
         pthread_cond_wait(&queue->not_full, &queue->mutex);
     if (queue->closed) {
         pthread_mutex_unlock(&queue->mutex);
@@ -333,6 +374,11 @@ static double vfh_clock(vfh_player *player) {
     return seconds < 0.0 ? 0.0 : seconds;
 }
 
+/* The film time that a picture taken now will be seen at. */
+static double vfh_picture_clock(vfh_player *player) {
+    return vfh_clock(player) + VFH_DISPLAY_LEAD;
+}
+
 static void vfh_set_wall_anchor(vfh_player *player, double seconds) {
     pthread_mutex_lock(&player->state_mutex);
     player->wall_anchor_seconds = seconds;
@@ -364,6 +410,8 @@ static bool vfh_take_seek(vfh_player *player, double *target) {
 }
 
 static AVFrame *vfh_video_frame_yuv420(AVFrame *source) {
+    /* A hardware frame stays where the decoder put it. */
+    if (source->format == AV_PIX_FMT_DRM_PRIME) return av_frame_clone(source);
     if (source->format == AV_PIX_FMT_YUV420P || source->format == AV_PIX_FMT_YUVJ420P)
         return av_frame_clone(source);
     AVFrame *converted = av_frame_alloc();
@@ -399,7 +447,12 @@ static void vfh_video_receive(vfh_player *player, AVFrame *decoded,
     while (!atomic_load(&player->stop)) {
         int result = avcodec_receive_frame(player->video_codec, decoded);
         if (result == AVERROR(EAGAIN) || result == AVERROR_EOF) break;
-        if (result < 0) break;
+        if (result < 0) {
+            atomic_fetch_add(&player->decode_errors, 1);
+            break;
+        }
+        atomic_fetch_add(&player->frames_decoded, 1);
+        if (decoded->decode_error_flags) atomic_fetch_add(&player->decode_errors, 1);
         double pts = vfh_seconds_from_timestamp(decoded->best_effort_timestamp,
                                                 player->video_time_base, *last_pts + 1.0 / 30.0);
         *last_pts = pts;
@@ -414,6 +467,7 @@ static void vfh_video_receive(vfh_player *player, AVFrame *decoded,
     }
 }
 
+#if !defined(PLATFORM_XYLEM)
 static bool vfh_video_receive_mpp(vfh_player *player, unsigned long generation,
                                   double *last_pts) {
     for (;;) {
@@ -425,6 +479,7 @@ static bool vfh_video_receive_mpp(vfh_player *player, unsigned long generation,
         double pts = vfh_seconds_from_timestamp(packet_pts, player->video_time_base,
                                                 *last_pts + 1.0 / 30.0);
         *last_pts = pts;
+        atomic_fetch_add(&player->frames_decoded, 1);
         if (generation != atomic_load(&player->generation)) {
             av_frame_free(&output);
             continue;
@@ -476,10 +531,51 @@ static void *vfh_mpp_video_thread_main(vfh_player *player) {
     atomic_store(&player->video_done, true);
     return NULL;
 }
+#else
+static bool vfh_open_decoder(AVFormatContext *format, int stream_index,
+                             bool threaded, AVCodecContext **out_context);
+
+/* The hardware turned this stream down, failed on it, or produced frames the
+   renderer cannot draw. Decode it in software from here on: the current
+   position is read again, so nothing is skipped. Runs on the video thread,
+   which owns video_codec while playback is active. */
+static bool vfh_video_use_software(vfh_player *player, const char *why) {
+    AVCodecContext *software = NULL;
+    fprintf(stderr, "videofromhell: %s; decoding in software\n", why);
+    if (!vfh_open_decoder(player->format, player->video_stream, true, &software)) return false;
+    vfh_v4l2_close(&player->video_codec);
+    player->video_codec = software;
+    atomic_store(&player->hardware, false);
+    pthread_mutex_lock(&player->video_frames.mutex);
+    player->video_frames.limit = VFH_FRAME_QUEUE_ITEMS;
+    pthread_mutex_unlock(&player->video_frames.mutex);
+    vfh_player_seek_relative(player, 0.0);
+    return true;
+}
+
+/* Why the hardware has to go, or NULL while it does its job. */
+static const char *vfh_video_hardware_trouble(vfh_player *player, unsigned long *errors_seen,
+                                              unsigned long *good_since) {
+    if (vfh_v4l2_refused(player->video_codec)) return "the hardware does not take this video";
+    if (atomic_load(&player->hardware_unusable)) return "hardware frames cannot be drawn";
+    unsigned long errors = atomic_load(&player->decode_errors);
+    unsigned long decoded = atomic_load(&player->frames_decoded);
+    if (errors == *errors_seen) *good_since = decoded;
+    else if (errors - *errors_seen >= VFH_HARDWARE_FAILURES_MAX)
+        return "the hardware keeps failing on this video";
+    else if (decoded - *good_since > VFH_HARDWARE_GOOD_RUN) *errors_seen = errors;
+    return NULL;
+}
+#endif
 
 static void *vfh_video_thread_main(void *opaque) {
     vfh_player *player = opaque;
+#if defined(PLATFORM_XYLEM)
+    unsigned long errors_seen = 0;
+    unsigned long good_since = 0;
+#else
     if (player->mpp) return vfh_mpp_video_thread_main(player);
+#endif
     AVFrame *decoded = av_frame_alloc();
     if (!decoded) {
         atomic_store(&player->video_done, true);
@@ -514,6 +610,16 @@ static void *vfh_video_thread_main(void *opaque) {
         int sent = avcodec_send_packet(player->video_codec, item->packet);
         vfh_packet_item_free(item);
         if (sent >= 0) vfh_video_receive(player, decoded, local_generation, &last_pts);
+        else atomic_fetch_add(&player->decode_errors, 1);
+#if defined(PLATFORM_XYLEM)
+        if (atomic_load(&player->hardware)) {
+            const char *trouble = vfh_video_hardware_trouble(player, &errors_seen, &good_since);
+            if (trouble && !vfh_video_use_software(player, trouble)) {
+                atomic_store(&player->video_done, true);
+                break;
+            }
+        }
+#endif
     }
     av_frame_free(&decoded);
     return NULL;
@@ -680,7 +786,7 @@ static bool vfh_open_decoder(AVFormatContext *format, int stream_index,
                              bool threaded, AVCodecContext **out_context) {
     *out_context = NULL;
     if (stream_index < 0) return true;
-    AVCodec *codec = avcodec_find_decoder(format->streams[stream_index]->codecpar->codec_id);
+    const AVCodec *codec = avcodec_find_decoder(format->streams[stream_index]->codecpar->codec_id);
     if (!codec) return false;
     AVCodecContext *context = avcodec_alloc_context3(codec);
     if (context && threaded) {
@@ -708,8 +814,15 @@ static vfh_audio_route vfh_audio_route_from_name(const char *output) {
     return VFH_AUDIO_ROUTE_SPEAKER;
 }
 
+/* Only stock LoongOS plays Bluetooth through a device of its own. On xylem every
+   output is a PulseAudio sink, and "default" follows the one in use. */
 static bool vfh_audio_route_is_bluetooth(vfh_audio_route route) {
+#if defined(PLATFORM_XYLEM)
+    (void)route;
+    return false;
+#else
     return route == VFH_AUDIO_ROUTE_BLUETOOTH;
+#endif
 }
 
 static bool vfh_open_pcm(vfh_player *player, bool bluetooth, snd_pcm_t **out_pcm) {
@@ -740,6 +853,10 @@ static bool vfh_reopen_audio_output(vfh_player *player) {
     vfh_audio_route desired_route = (vfh_audio_route)atomic_load(&player->desired_audio_route);
     if (desired_route == player->current_audio_route) return false;
     bool desired_bluetooth = vfh_audio_route_is_bluetooth(desired_route);
+#if defined(PLATFORM_XYLEM)
+    player->current_audio_route = desired_route;    /* the open stream moves by itself */
+    return false;
+#endif
 
     snd_pcm_t *replacement = NULL;
     bool actual_bluetooth = desired_bluetooth;
@@ -767,6 +884,21 @@ static bool vfh_reopen_audio_output(vfh_player *player) {
 
 static bool vfh_open_audio_output(vfh_player *player) {
     if (player->audio_stream < 0) return true;
+#if LIBAVCODEC_VERSION_MAJOR >= 61
+    const AVCodecContext *codec = player->audio_codec;
+    AVChannelLayout layout = { 0 };
+    player->audio_channels = (unsigned)codec->ch_layout.nb_channels;
+    player->audio_rate = (unsigned)codec->sample_rate;
+    if (!player->audio_channels || !player->audio_rate) return false;
+    if (codec->ch_layout.order == AV_CHANNEL_ORDER_UNSPEC)
+        av_channel_layout_default(&layout, codec->ch_layout.nb_channels);
+    else if (av_channel_layout_copy(&layout, &codec->ch_layout) < 0) return false;
+    int allocated = swr_alloc_set_opts2(&player->resampler, &layout, AV_SAMPLE_FMT_S16,
+                                        codec->sample_rate, &layout, codec->sample_fmt,
+                                        codec->sample_rate, 0, NULL);
+    av_channel_layout_uninit(&layout);
+    if (allocated < 0) return false;
+#else
     player->audio_channels = (unsigned)player->audio_codec->channels;
     player->audio_rate = (unsigned)player->audio_codec->sample_rate;
     if (!player->audio_channels || !player->audio_rate) return false;
@@ -777,6 +909,7 @@ static bool vfh_open_audio_output(vfh_player *player) {
                                            (int)player->audio_rate, layout,
                                            player->audio_codec->sample_fmt,
                                            (int)player->audio_rate, 0, NULL);
+#endif
     if (!player->resampler || swr_init(player->resampler) < 0) return false;
     vfh_audio_route desired_route = (vfh_audio_route)atomic_load(&player->desired_audio_route);
     bool desired_bluetooth = vfh_audio_route_is_bluetooth(desired_route);
@@ -801,12 +934,19 @@ vfh_player *vfh_player_create(void) {
     atomic_init(&player->video_done, false);
     atomic_init(&player->audio_done, true);
     atomic_init(&player->generation, 1);
+    atomic_init(&player->hardware, false);
+    atomic_init(&player->hardware_unusable, false);
+    atomic_init(&player->frames_decoded, 0);
+    atomic_init(&player->frames_shown, 0);
+    atomic_init(&player->frames_dropped, 0);
+    atomic_init(&player->decode_errors, 0);
     const char *output = getenv("JAWAKA_AUDIO_OUTPUT");
     if (!output || !output[0]) output = getenv("UMRK_AUDIO_OUTPUT");
     atomic_init(&player->desired_audio_route, vfh_audio_route_from_name(output));
     atomic_init(&player->audio_reopen_pending, false);
     pthread_mutex_init(&player->state_mutex, NULL);
     pthread_mutex_init(&player->seek_mutex, NULL);
+    pthread_mutex_init(&player->seek_start_mutex, NULL);
     pthread_mutex_init(&player->audio_notice_mutex, NULL);
     vfh_packet_queue_init(&player->video_packets);
     vfh_packet_queue_init(&player->audio_packets);
@@ -831,8 +971,12 @@ void vfh_player_close(vfh_player *player) {
     }
     swr_free(&player->resampler);
     avcodec_free_context(&player->audio_codec);
+#if defined(PLATFORM_XYLEM)
+    vfh_v4l2_close(&player->video_codec);
+#else
     avcodec_free_context(&player->video_codec);
     vfh_mpp_decoder_close(&player->mpp);
+#endif
     avformat_close_input(&player->format);
 }
 
@@ -843,6 +987,7 @@ void vfh_player_destroy(vfh_player *player) {
     vfh_packet_queue_destroy(&player->audio_packets);
     vfh_frame_queue_destroy(&player->video_frames);
     pthread_mutex_destroy(&player->seek_mutex);
+    pthread_mutex_destroy(&player->seek_start_mutex);
     pthread_mutex_destroy(&player->state_mutex);
     pthread_mutex_destroy(&player->audio_notice_mutex);
     free(player);
@@ -856,13 +1001,25 @@ bool vfh_player_open(vfh_player *player, const char *path, char *error, int erro
         avformat_find_stream_info(player->format, NULL) < 0) goto failed;
     player->video_stream = av_find_best_stream(player->format, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0);
     player->audio_stream = av_find_best_stream(player->format, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0);
-    if (player->video_stream < 0 ||
-        (!vfh_mpp_decoder_open(&player->mpp,
+    if (player->video_stream < 0) goto failed;
+#if defined(PLATFORM_XYLEM)
+    if (player->hardware_allowed &&
+        vfh_v4l2_open(&player->video_codec,
+                      player->format->streams[player->video_stream]->codecpar)) {
+        atomic_store(&player->hardware, true);
+        player->video_frames.limit = VFH_HARDWARE_QUEUE_ITEMS;
+    } else if (!vfh_open_decoder(player->format, player->video_stream, true,
+                                 &player->video_codec)) goto failed;
+#else
+    if ((!vfh_mpp_decoder_open(&player->mpp,
                                player->format->streams[player->video_stream]->codecpar,
                                player->format->streams[player->video_stream]->time_base) &&
          !vfh_open_decoder(player->format, player->video_stream, true, &player->video_codec))) goto failed;
-    if (player->mpp)
+    if (player->mpp) {
         fprintf(stderr, "videofromhell: using direct MPP video decode\n");
+        atomic_store(&player->hardware, true);
+    }
+#endif
     player->video_time_base = player->format->streams[player->video_stream]->time_base;
     if (player->audio_stream >= 0)
         player->audio_time_base = player->format->streams[player->audio_stream]->time_base;
@@ -947,6 +1104,7 @@ bool vfh_player_take_audio_notice(vfh_player *player, char *out, int out_size) {
 
 void vfh_player_seek_relative(vfh_player *player, double seconds) {
     if (!player || atomic_load(&player->stop)) return;
+    pthread_mutex_lock(&player->seek_start_mutex);
     double target = vfh_clock(player) + seconds;
     if (target < 0.0) target = 0.0;
     if (player->duration > 0.0 && target > player->duration) target = player->duration;
@@ -956,6 +1114,7 @@ void vfh_player_seek_relative(vfh_player *player, double seconds) {
     pthread_mutex_unlock(&player->seek_mutex);
     atomic_fetch_add(&player->generation, 1);
     vfh_reset_for_seek(player, target);
+    pthread_mutex_unlock(&player->seek_start_mutex);
 }
 
 bool vfh_player_take_due_video_frame(vfh_player *player, AVFrame **out_frame,
@@ -963,7 +1122,7 @@ bool vfh_player_take_due_video_frame(vfh_player *player, AVFrame **out_frame,
     if (out_frame) *out_frame = NULL;
     if (out_pts) *out_pts = 0.0;
     if (!player || !out_frame) return false;
-    double clock = vfh_clock(player);
+    double clock = vfh_picture_clock(player);
     unsigned long generation = atomic_load(&player->generation);
     AVFrame *chosen = NULL;
     double chosen_pts = 0.0;
@@ -980,12 +1139,13 @@ bool vfh_player_take_due_video_frame(vfh_player *player, AVFrame **out_frame,
             pthread_mutex_lock(&player->video_frames.mutex);
             continue;
         }
-        if (item->pts > clock) break;
+        if (item->pts > clock - (chosen ? VFH_LATE_TOLERANCE : 0.0)) break;
         player->video_frames.head = item->next;
         if (!player->video_frames.head) player->video_frames.tail = NULL;
         player->video_frames.count--;
         pthread_cond_signal(&player->video_frames.not_full);
         pthread_mutex_unlock(&player->video_frames.mutex);
+        if (chosen) atomic_fetch_add(&player->frames_dropped, 1);
         av_frame_free(&chosen);
         chosen = item->frame;
         chosen_pts = item->pts;
@@ -994,9 +1154,47 @@ bool vfh_player_take_due_video_frame(vfh_player *player, AVFrame **out_frame,
     }
     pthread_mutex_unlock(&player->video_frames.mutex);
     if (!chosen) return false;
+    atomic_fetch_add(&player->frames_shown, 1);
+    if (clock - chosen_pts > player->worst_lateness) player->worst_lateness = clock - chosen_pts;
     *out_frame = chosen;
     if (out_pts) *out_pts = chosen_pts;
     return true;
+}
+
+double vfh_player_next_frame_in(vfh_player *player) {
+    if (!player || atomic_load(&player->paused)) return -1.0;
+    double clock = vfh_picture_clock(player);
+    unsigned long generation = atomic_load(&player->generation);
+    double wait = -1.0;
+    pthread_mutex_lock(&player->video_frames.mutex);
+    const vfh_frame_item *next = player->video_frames.head;
+    if (next && next->generation == generation) wait = next->pts > clock ? next->pts - clock : 0.0;
+    pthread_mutex_unlock(&player->video_frames.mutex);
+    return wait;
+}
+
+void vfh_player_allow_hardware_frames(vfh_player *player, bool allowed) {
+    if (player) player->hardware_allowed = allowed;
+}
+
+void vfh_player_reject_hardware_frames(vfh_player *player) {
+    if (player) atomic_store(&player->hardware_unusable, true);
+}
+
+void vfh_player_get_stats(vfh_player *player, vfh_player_stats *out_stats) {
+    if (!out_stats) return;
+    memset(out_stats, 0, sizeof(*out_stats));
+    if (!player) return;
+    out_stats->hardware = atomic_load(&player->hardware);
+    out_stats->decoded = atomic_load(&player->frames_decoded);
+    out_stats->shown = atomic_load(&player->frames_shown);
+    out_stats->dropped = atomic_load(&player->frames_dropped);
+    out_stats->errors = atomic_load(&player->decode_errors);
+    out_stats->worst_lateness = player->worst_lateness;
+    player->worst_lateness = 0.0;
+    pthread_mutex_lock(&player->video_frames.mutex);
+    out_stats->queued = player->video_frames.count;
+    pthread_mutex_unlock(&player->video_frames.mutex);
 }
 
 bool vfh_player_is_finished(const vfh_player *player) {
@@ -1019,7 +1217,7 @@ bool vfh_player_has_audio(const vfh_player *player) {
 
 static const char *vfh_player_codec_name(const AVCodecParameters *parameters) {
     if (!parameters) return "Unknown";
-    AVCodec *codec = avcodec_find_decoder(parameters->codec_id);
+    const AVCodec *codec = avcodec_find_decoder(parameters->codec_id);
     return codec && codec->name ? codec->name : "Unknown";
 }
 

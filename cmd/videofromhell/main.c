@@ -17,6 +17,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <pthread.h>
 
 #include <libavutil/pixfmt.h>
@@ -33,6 +34,10 @@
 #include "vfh_srt.h"
 #include "vfh_status.h"
 #include "vfh_thumb.h"
+#if defined(PLATFORM_XYLEM)
+#include "vfh_gl_video.h"
+#include "vfh_v4l2.h"
+#endif
 
 #define VFH_NAME_MAX 256
 
@@ -145,6 +150,10 @@ typedef struct {
     bool poster_retry_pending;
     vfh_player *player;
     SDL_Texture *video_texture;
+#if defined(PLATFORM_XYLEM)
+    vfh_gl_video *video_gl;       /* hardware frames, drawn without a copy */
+#endif
+    Uint32 stats_ms;
     int video_width;
     int video_height;
     Uint32 video_format;
@@ -355,6 +364,16 @@ static void vfh_stop_playback(vfh_browser *browser) {
     vfh_release_subtitle_texture(browser);
     if (browser->video_texture) SDL_DestroyTexture(browser->video_texture);
     browser->video_texture = NULL;
+#if defined(PLATFORM_XYLEM)
+    vfh_gl_video_clear(browser->video_gl);
+#endif
+    if (browser->player && browser->playing_path[0]) {
+        vfh_player_stats stats;
+        vfh_player_get_stats(browser->player, &stats);
+        cat_log("videofromhell: playback ended: %s decoding, %lu frames shown, %lu dropped, "
+                "%lu decode errors", stats.hardware ? "hardware" : "software",
+                stats.shown, stats.dropped, stats.errors);
+    }
     browser->video_width = browser->video_height = 0;
     browser->video_format = SDL_PIXELFORMAT_UNKNOWN;
     if (browser->player) vfh_player_destroy(browser->player);
@@ -1362,11 +1381,35 @@ static void vfh_draw_browser(vfh_browser *browser) {
     vfh_draw_browser_footer(browser);
 }
 
+/* Anamorphic sources (DVD rips at 720x576 meant for 16:9) carry a non-square
+   sample aspect. Taken from the frame so it also covers the hardware paths,
+   which may not go through an AVCodecContext. */
+static void vfh_set_video_geometry(vfh_browser *browser, const AVFrame *frame,
+                                   int width, int height) {
+    browser->video_width = width;
+    browser->video_height = height;
+    browser->pixel_aspect = 1.0;
+    if (frame->sample_aspect_ratio.num > 0 && frame->sample_aspect_ratio.den > 0)
+        browser->pixel_aspect = (double)frame->sample_aspect_ratio.num /
+                                (double)frame->sample_aspect_ratio.den;
+}
+
 static void vfh_upload_due_video(vfh_browser *browser) {
     if (!browser->player) return;
     AVFrame *frame = NULL;
     if (!vfh_player_take_due_video_frame(browser->player, &frame, NULL)) return;
     if (!frame) return;
+#if defined(PLATFORM_XYLEM)
+    if (frame->format == AV_PIX_FMT_DRM_PRIME) {
+        vfh_set_video_geometry(browser, frame, frame->width - (int)frame->crop_left,
+                               frame->height - (int)frame->crop_top);
+        if (!vfh_gl_video_set_frame(browser->video_gl, frame))
+            vfh_player_reject_hardware_frames(browser->player);
+        return;
+    }
+    /* Software took over: the next picture is a texture again. */
+    if (vfh_gl_video_has_frame(browser->video_gl)) vfh_gl_video_clear(browser->video_gl);
+#endif
     Uint32 texture_format = frame->format == AV_PIX_FMT_NV12
                           ? SDL_PIXELFORMAT_NV12 : SDL_PIXELFORMAT_IYUV;
     if (!browser->video_texture || browser->video_width != frame->width ||
@@ -1375,16 +1418,8 @@ static void vfh_upload_due_video(vfh_browser *browser) {
         browser->video_texture = SDL_CreateTexture(cat_get_renderer(), texture_format,
                                                    SDL_TEXTUREACCESS_STREAMING,
                                                    frame->width, frame->height);
-        browser->video_width = frame->width;
-        browser->video_height = frame->height;
         browser->video_format = texture_format;
-        /* Anamorphic sources (DVD rips at 720x576 meant for 16:9) carry a
-           non-square sample aspect. Taken from the frame so it also covers the
-           MPP path, which does not go through an AVCodecContext. */
-        browser->pixel_aspect = 1.0;
-        if (frame->sample_aspect_ratio.num > 0 && frame->sample_aspect_ratio.den > 0)
-            browser->pixel_aspect = (double)frame->sample_aspect_ratio.num /
-                                    (double)frame->sample_aspect_ratio.den;
+        vfh_set_video_geometry(browser, frame, frame->width, frame->height);
     }
     if (browser->video_texture && frame->format == AV_PIX_FMT_NV12)
         (void)SDL_UpdateNVTexture(browser->video_texture, NULL,
@@ -1876,11 +1911,55 @@ static void vfh_draw_subtitles(vfh_browser *browser) {
     SDL_RenderCopy(cat_get_renderer(), browser->subtitle_texture, NULL, &destination);
 }
 
+/* VFH_PLAYBACK_STATS=1 logs once a second how playback keeps up. */
+static void vfh_log_playback_stats(vfh_browser *browser) {
+    static int enabled = -1;
+    if (enabled < 0) {
+        const char *value = getenv("VFH_PLAYBACK_STATS");
+        enabled = value && value[0] && strcmp(value, "0") != 0;
+    }
+    Uint32 now = SDL_GetTicks();
+    if (!enabled || now - browser->stats_ms < 1000) return;
+    browser->stats_ms = now;
+    vfh_player_stats stats;
+    vfh_player_get_stats(browser->player, &stats);
+    struct timespec clock = { 0 };
+    clock_gettime(CLOCK_MONOTONIC, &clock);
+    fprintf(stderr, "vfh-stats at=%.3f pos=%.3f hw=%d decoded=%lu shown=%lu dropped=%lu "
+                    "errors=%lu queued=%d late_ms=%.1f\n",
+            (double)clock.tv_sec + (double)clock.tv_nsec / 1e9,
+            vfh_player_position(browser->player), stats.hardware, stats.decoded,
+            stats.shown, stats.dropped, stats.errors, stats.queued,
+            stats.worst_lateness * 1000.0);
+}
+
+/* When to draw again. xylem wakes for the next picture, so a film at 24 frames a
+   second is drawn 24 times and one at 60 keeps the screen's pace. */
+static void vfh_schedule_playback_frame(vfh_browser *browser) {
+#if defined(PLATFORM_XYLEM)
+    double wait = vfh_player_next_frame_in(browser->player);
+    if (wait >= 0.0) {
+        if (vfh_playback_osd_visible(browser)) wait = 0.0;
+        if (wait < 0.001) cat_request_frame();
+        else cat_request_frame_in(wait < 0.1 ? (uint32_t)(wait * 1000.0) + 1 : 100);
+        return;
+    }
+#endif
+    cat_request_frame_in(16);
+}
+
 static void vfh_draw_playback(vfh_browser *browser) {
     SDL_Renderer *renderer = cat_get_renderer();
     SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
     SDL_RenderClear(renderer);
     vfh_upload_due_video(browser);
+    vfh_log_playback_stats(browser);
+#if defined(PLATFORM_XYLEM)
+    if (vfh_gl_video_has_frame(browser->video_gl)) {
+        SDL_Rect destination = vfh_video_rect(browser);
+        (void)vfh_gl_video_draw(browser->video_gl, &destination);
+    } else
+#endif
     if (browser->video_texture && browser->video_width > 0 && browser->video_height > 0) {
         SDL_Rect destination = vfh_video_rect(browser);
         SDL_RenderCopy(renderer, browser->video_texture, NULL, &destination);
@@ -1893,7 +1972,7 @@ static void vfh_draw_playback(vfh_browser *browser) {
     else if (vfh_player_is_paused(browser->player))
         cat_draw_text(cat_get_font(CAT_FONT_LARGE), "Paused",
                       cat_scale(18), cat_scale(18), (cat_draw_color){ 255, 255, 255, 255 });
-    cat_request_frame_in(16);
+    vfh_schedule_playback_frame(browser);
 }
 
 static void vfh_start_playback(vfh_browser *browser, const vfh_entry *entry) {
@@ -1923,6 +2002,9 @@ static void vfh_start_playback(vfh_browser *browser, const vfh_entry *entry) {
     }
     if (browser->audio_output[0])
         vfh_player_set_audio_output(browser->player, browser->audio_output);
+#if defined(PLATFORM_XYLEM)
+    vfh_player_allow_hardware_frames(browser->player, browser->video_gl != NULL);
+#endif
     char error[256];
     if (!vfh_player_open(browser->player, entry->path, error, (int)sizeof(error))) {
         vfh_player_destroy(browser->player);
@@ -2560,9 +2642,15 @@ static bool vfh_move_osd_submenu(vfh_browser *browser, int horizontal) {
     }
 }
 
+/* `videofromhell FILE` starts with that file playing. */
+static void vfh_play_argument(vfh_browser *browser, const char *path) {
+    vfh_entry entry = { .kind = VFH_ENTRY_VIDEO, .available = true, .catalog_index = -1 };
+    snprintf(entry.path, sizeof(entry.path), "%s", path);
+    snprintf(entry.name, sizeof(entry.name), "%s", vfh_basename(path));
+    vfh_start_playback(browser, &entry);
+}
+
 int main(int argc, char *argv[]) {
-    (void)argc;
-    (void)argv;
     cat_config config = {
         .window_title = "Video From Hell",
         .log_path = cat_resolve_log_path("videofromhell"),
@@ -2575,6 +2663,10 @@ int main(int argc, char *argv[]) {
 
     vfh_browser browser;
     memset(&browser, 0, sizeof(browser));
+#if defined(PLATFORM_XYLEM)
+    browser.video_gl = vfh_gl_video_create(cat_get_renderer());
+    if (browser.video_gl) vfh_v4l2_prepare();
+#endif
     browser.tab = VFH_TAB_RECENT;
     vfh_osd_init(&browser.osd);
     for (int i = 0; i < VFH_TAB_COUNT; i++)
@@ -2606,6 +2698,7 @@ int main(int argc, char *argv[]) {
     /* Publish cached rows first. The worker performs the one filesystem scan
        and metadata refresh without blocking first interaction. */
     vfh_rescan_start(&browser);
+    if (argc > 1) vfh_play_argument(&browser, argv[1]);
 
     bool running = true;
     while (running) {
@@ -2802,6 +2895,9 @@ int main(int argc, char *argv[]) {
     }
 
     vfh_stop_playback(&browser);
+#if defined(PLATFORM_XYLEM)
+    vfh_gl_video_destroy(browser.video_gl);
+#endif
     vfh_rescan_cancel(&browser, false);
     pthread_mutex_destroy(&browser.rescan.mutex);
     vfh_status_monitor_destroy(&browser.audio_status);

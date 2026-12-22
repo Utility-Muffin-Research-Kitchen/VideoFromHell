@@ -1,0 +1,92 @@
+From c1399c945c6a231f5337cf77362c9e145e420a15 Mon Sep 17 00:00:00 2001
+From: UMRK <noreply@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 20:24:20 +0100
+Subject: [PATCH] avcodec/v4l2_request: Flag frames the driver failed to decode
+
+The kernel returns such a CAPTURE buffer with V4L2_BUF_FLAG_ERROR. Pass that
+on as AV_FRAME_FLAG_CORRUPT, so an application can fall back to software
+decoding. Use 64-bit masks for the 64-bit CAPTURE bitmap as well.
+---
+ libavcodec/v4l2_request.c | 31 +++++++++++++++++++++++++------
+ libavcodec/v4l2_request.h |  1 +
+ 2 files changed, 26 insertions(+), 6 deletions(-)
+
+diff --git a/libavcodec/v4l2_request.c b/libavcodec/v4l2_request.c
+index 36eec85..8617820 100644
+--- a/libavcodec/v4l2_request.c
++++ b/libavcodec/v4l2_request.c
+@@ -146,8 +146,10 @@ static int v4l2_request_queue_buffer(V4L2RequestContext *ctx,
+     // Mark the buffer as queued
+     if (V4L2_TYPE_IS_OUTPUT(buffer->type))
+         ctx->queued_output |= 1 << buffer->index;
+-    else
+-        ctx->queued_capture |= 1 << buffer->index;
++    else {
++        ctx->queued_capture |= UINT64_C(1) << buffer->index;
++        ctx->failed_capture &= ~(UINT64_C(1) << buffer->index);
++    }
+ 
+     return 0;
+ }
+@@ -200,8 +202,11 @@ static int v4l2_request_dequeue_buffer(V4L2RequestContext *ctx,
+     // Mark the buffer as dequeued
+     if (V4L2_TYPE_IS_OUTPUT(buffer.type))
+         ctx->queued_output &= ~(1 << buffer.index);
+-    else
+-        ctx->queued_capture &= ~(1 << buffer.index);
++    else {
++        ctx->queued_capture &= ~(UINT64_C(1) << buffer.index);
++        if (buffer.flags & V4L2_BUF_FLAG_ERROR)
++            ctx->failed_capture |= UINT64_C(1) << buffer.index;
++    }
+ 
+     return 0;
+ }
+@@ -233,7 +238,7 @@ static int v4l2_request_wait_on_capture(V4L2RequestContext *ctx, uint32_t index)
+         v4l2_request_dequeue_completed_buffers(ctx, type);
+ 
+     // Wait on the specific CAPTURE buffer
+-    while (ctx->queued_capture & (1 << index)) {
++    while (ctx->queued_capture & (UINT64_C(1) << index)) {
+         int ret = poll(&pollfd, 1, 2000);
+         if (ret <= 0)
+             goto fail;
+@@ -496,8 +501,22 @@ static int v4l2_request_post_process(void *logctx, AVFrame *frame)
+     FrameDecodeData *fdd = frame->private_ref;
+     V4L2RequestContext *ctx = fdd->hwaccel_priv;
+ 
++    int ret;
++
+     // Wait on CAPTURE buffer before returning the frame to application
+-    return v4l2_request_wait_on_capture(ctx, index);
++    ret = v4l2_request_wait_on_capture(ctx, index);
++    if (ret < 0)
++        return ret;
++
++    // The driver could not decode this frame, let the application know
++    ff_mutex_lock(&ctx->mutex);
++    if (ctx->failed_capture & (UINT64_C(1) << index)) {
++        frame->flags |= AV_FRAME_FLAG_CORRUPT;
++        frame->decode_error_flags |= FF_DECODE_ERROR_DECODE_SLICES;
++    }
++    ff_mutex_unlock(&ctx->mutex);
++
++    return 0;
+ }
+ 
+ int ff_v4l2_request_reset_picture(AVCodecContext *avctx, V4L2RequestPictureContext *pic)
+diff --git a/libavcodec/v4l2_request.h b/libavcodec/v4l2_request.h
+index 53759f2..046fa1c 100644
+--- a/libavcodec/v4l2_request.h
++++ b/libavcodec/v4l2_request.h
+@@ -50,6 +50,7 @@ typedef struct V4L2RequestContext {
+     uint32_t queued_output;
+     uint32_t queued_request;
+     uint64_t queued_capture;
++    uint64_t failed_capture;
+     struct v4l2_ext_control *init_controls;
+     int nb_init_controls;
+ } V4L2RequestContext;
+-- 
+2.98.0
+

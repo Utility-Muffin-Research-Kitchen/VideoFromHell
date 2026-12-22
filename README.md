@@ -3,7 +3,7 @@
 ![Platform: Miniloong Pocket 1](https://img.shields.io/badge/platform-Miniloong%20Pocket%201-7FB069?labelColor=0F160E)
 ![License: MIT](https://img.shields.io/github/license/Utility-Muffin-Research-Kitchen/VideoFromHell?color=7FB069&labelColor=0F160E)
 
-A local video player for [Leaf](https://github.com/Utility-Muffin-Research-Kitchen/Leaf), the custom firmware for the Miniloong Pocket 1. It is a native [Catastrophe](https://github.com/Utility-Muffin-Research-Kitchen/Catastrophe) app, packaged as a Leaf `.pak` and named after Frank Zappa's home-video release.
+A local video player for [Leaf](https://github.com/Utility-Muffin-Research-Kitchen/Leaf) on the Miniloong Pocket 1 (`mlp1` on stock LoongOS, `mlp1-xylem` on Leaf 1.0) and the Anbernic RG DS Plus (`rgdsplus-xylem` on Leaf 1.0). It is a native [Catastrophe](https://github.com/Utility-Muffin-Research-Kitchen/Catastrophe) app, packaged as a Leaf `.pak` and named after Frank Zappa's home-video release.
 
 > **Internal testing only.** Video From Hell is not published to Pak Rat and has no public release archive yet. The release workflow is present for later human-initiated releases, but no version tag will be created by this project.
 
@@ -11,15 +11,27 @@ A local video player for [Leaf](https://github.com/Utility-Muffin-Research-Kitch
 
 Browse one merged local library spanning both SD cards and Leaf's recorded-gameplay folder, then play films with a console-style on-screen display. The three top-level views are Continue Watching, Recently Added, and Folders. The player resumes meaningful progress automatically, supports a durable queue, honours anamorphic pixel aspect ratios, supports fit/fill/stretch framing, and keeps the MLP1 backlight awake during active playback.
 
-H.264 and HEVC video use the MLP1's Rockchip MPP hardware decoder. MP4 packets are converted to Annex-B for MPP, decoded to NV12, and uploaded directly to an SDL NV12 texture. Other formats retain the FFmpeg software decoder path when the device can open them. Audio is decoded through FFmpeg and output over ALSA, following Leaf's current sound route.
+H.264 and HEVC video use the device's hardware decoder. Other formats decode in software through FFmpeg, and AV1 through dav1d. Audio is decoded through FFmpeg and output over ALSA, following Leaf's current sound route.
 
-The pak ships its own trimmed FFmpeg 4.4 build in `lib/`, so it plays the same on LoongOS 1.3, which has FFmpeg 4.4 in `/usr/lib`, and 1.4, which replaced it with 6.1. Rockchip MPP still comes from the device. The compact libraries in `third_party/*/stub` are link-time metadata only. AV1 decodes in software through dav1d, linked into the bundled libavcodec as the stock 4.4 did.
+The two systems need different video code:
+
+- **Stock LoongOS (`mlp1`)** decodes through Rockchip MPP. MP4 packets are converted to Annex-B for MPP, decoded to NV12, and uploaded directly to an SDL NV12 texture. The pak ships its own trimmed FFmpeg 4.4 build in `lib/`, so it plays the same on LoongOS 1.3, which has FFmpeg 4.4 in `/usr/lib`, and 1.4, which replaced it with 6.1. Rockchip MPP still comes from the device. The compact libraries in `third_party/*/stub` are link-time metadata only.
+- **xylem (`mlp1-xylem`, `rgdsplus-xylem`)** decodes through the kernel's V4L2 Request API with FFmpeg 8.1 plus the patches in `ports/xylem/ffmpeg-patches/`. The decoder's own buffers are drawn through GLES without a copy, in 8 and 10 bits. The app loads the decoder drivers with `/usr/sbin/xylem-video on` when it starts. A video plays in software when the drivers are missing, turn the stream down, or keep failing on it.
 
 ## Install
 
 ### Internal testing
 
-Video From Hell needs stock LoongOS, so only Leaf 0.14 stages it; Leaf 1.x on xylem doesn't list or install it. With `VideoFromHell`, `Leaf` (on its `release/0.14` branch), `Catastrophe`, `Jawaka`, and `mlp1-toolchain` as sibling checkouts, build and explicitly stage the pak:
+For Leaf 1.0, build the package for your device and stage it over SSH from the sibling `Leaf` checkout. The hardware decoders need xylem 0.3 or newer; on an older xylem everything plays in software.
+
+```sh
+make -C VideoFromHell package-platform PLATFORM=mlp1-xylem
+make -C Leaf xylem-stage XYLEM_STAGE_FLAGS="--pak $PWD/VideoFromHell/build/mlp1-xylem/package/VideoFromHell.pak"
+```
+
+For an RG DS Plus, use `rgdsplus-xylem` in both and add `XYLEM_PLATFORM=rgdsplus`. Leaf's README lists the other options, such as `XYLEM_HOST` and the SSH key.
+
+For Leaf 0.14 on stock LoongOS, use the `mlp1` package. With `VideoFromHell`, `Leaf` (on its `release/0.14` branch), `Catastrophe`, `Jawaka`, and `mlp1-toolchain` as sibling checkouts, build and explicitly stage the pak:
 
 ```sh
 make -C VideoFromHell package-smoke
@@ -79,9 +91,10 @@ When a sidecar is found it starts enabled; SELECT toggles it. The renderer suppo
 ```sh
 make -C VideoFromHell test
 make -C VideoFromHell package-smoke
+make -C VideoFromHell package-smoke-xylem
 ```
 
-`make test` runs metadata validation plus source resolution, merged-library, artwork, OSD, resume/playback-store, queue, live-status IPC, and SRT parser suites. `make package-smoke` builds the aarch64 package in the shared toolchain container, creates a deterministic `build/mlp1/VideoFromHell.pak.zip`, and verifies its contents, modes, manifest, and checksum.
+`make test` runs metadata validation plus source resolution, merged-library, artwork, OSD, resume/playback-store, queue, live-status IPC, and SRT parser suites. `make package-smoke` builds the aarch64 package in the shared toolchain container, creates a deterministic `build/mlp1/VideoFromHell.pak.zip`, and verifies its contents, modes, manifest, and checksum. `make package-smoke-xylem` does the same for both xylem packages in `dist/`. It needs only Docker: it fetches the Catastrophe commit pinned in `release-lock.json` into `build/deps/` unless you set `XYLEM_CATASTROPHE_DIR`. `make dist-pakrat` builds all three archives with `dist/SHA256SUMS`.
 
 Useful narrower targets:
 
@@ -97,6 +110,15 @@ make -C VideoFromHell media-fixture-smoke-mlp1
 
 `scripts/build-mlp1-ffmpeg.sh` (run by every MLP1 build) fetches the pinned FFmpeg 4.4.8 release, checks its SHA-256, and builds the shared libraries in the toolchain container with `ports/mlp1/build-ffmpeg.sh`. The result is cached in `build/mlp1/ffmpeg/` and packaged into the pak's `lib/`; binaries find it through their `$ORIGIN/../lib` RUNPATH, so the acceptance tools run from a `bin/` directory next to a copy of that `lib/`.
 
+`scripts/build-xylem-ffmpeg.sh` does the same for the xylem packages, with FFmpeg 8.1.4 and dav1d 1.5.4. Its patches are:
+
+- `0001-v4l2-request.patch`: the V4L2 Request API decoders by Jonas Karlman, Jernej Skrabec and Boris Brezillon, not merged in FFmpeg yet.
+- `0002-v4l2-request-hevc-ext-sps-rps.patch`: gives the kernel the reference picture sets that the RK3566 and RK3568 decoder needs for HEVC.
+- `0003-v4l2-request-flag-failed-frames.patch`: reports a frame the hardware failed on, so the player can change to software.
+- `0004-v4l2-request-h264-monochrome.patch`: leaves black-and-white H.264 to software, because the hardware doesn't fill in its color planes.
+
+`make decode-check-xylem` builds `build/mlp1-xylem/bin/vfh-decode-check`, a test tool that decodes a file or a raw H.264 or HEVC stream through the player's hardware path and prints the MD5 of its pictures, to compare with a conformance stream's. Like the tools above, it runs from a `bin/` directory next to the pak's `lib/`. To see how playback keeps up in the app itself, start it with `VFH_PLAYBACK_STATS=1`; it then logs the frames shown, dropped, and late once a second.
+
 ## Credits
 
-FFmpeg (LGPL-2.1-or-later) is shipped as unmodified shared libraries in the pak's `lib/`; its license and the exact source and configure line are in `licenses/FFmpeg/`. Rockchip MPP is dynamically linked to the device vendor runtime. Catastrophe and Leaf are UMRK projects; see [LICENSE](LICENSE) for this app's MIT license.
+FFmpeg (LGPL-2.1-or-later) is shipped as shared libraries in the pak's `lib/`, unmodified on `mlp1` and with the patches above on xylem. Its license, the exact source and configure line, and those patches are in `licenses/FFmpeg/`. On `mlp1`, Rockchip MPP is dynamically linked to the device vendor runtime. Catastrophe and Leaf are UMRK projects; see [LICENSE](LICENSE) for this app's MIT license.

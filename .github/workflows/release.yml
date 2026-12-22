@@ -36,6 +36,8 @@ jobs:
               output.write(f"catastrophe_commit={lock['catastrophe_commit']}\n")
               output.write(f"jawaka_commit={lock['jawaka_commit']}\n")
               output.write(f"toolchain={lock['mlp1_toolchain_image']}\n")
+              output.write(f"xylem_catastrophe_commit={lock['xylem_catastrophe_commit']}\n")
+              output.write(f"xylem_toolchain={lock['xylem_toolchain_image']}\n")
           PY
 
       - name: Checkout pinned Catastrophe
@@ -44,6 +46,13 @@ jobs:
           repository: Utility-Muffin-Research-Kitchen/Catastrophe
           ref: ${{ steps.release-lock.outputs.catastrophe_commit }}
           path: Catastrophe
+
+      - name: Checkout pinned Catastrophe for xylem
+        uses: actions/checkout@v4
+        with:
+          repository: Utility-Muffin-Research-Kitchen/Catastrophe
+          ref: ${{ steps.release-lock.outputs.xylem_catastrophe_commit }}
+          path: Catastrophe-xylem
 
       - name: Checkout pinned Jawaka
         uses: actions/checkout@v4
@@ -63,46 +72,54 @@ jobs:
         working-directory: VideoFromHell
         run: make test
 
-      - name: Build and validate exact MLP1 package
+      - name: Build and validate exact packages
         working-directory: VideoFromHell
         env:
           MLP1_TOOLCHAIN_IMAGE: ${{ steps.release-lock.outputs.toolchain }}
-        run: make package-smoke
+          XYLEM_IMAGE: ${{ steps.release-lock.outputs.xylem_toolchain }}
+          XYLEM_CATASTROPHE_DIR: ${{ github.workspace }}/Catastrophe-xylem
+        run: |
+          make package-smoke-all
+          make dist-pakrat
 
       - name: Audit dynamic dependencies
         working-directory: VideoFromHell
         env:
           TOOLCHAIN: ${{ steps.release-lock.outputs.toolchain }}
+          XYLEM_TOOLCHAIN: ${{ steps.release-lock.outputs.xylem_toolchain }}
         run: |
-          docker run --rm \
-            -v "$GITHUB_WORKSPACE/VideoFromHell/build/mlp1/package/VideoFromHell.pak/bin:/artifact:ro" \
-            "$TOOLCHAIN" \
-            aarch64-buildroot-linux-gnu-readelf -d /artifact/videofromhell | \
-            tee build/mlp1/READELF.txt
-          grep -F "Shared library: [libSDL2-2.0.so.0]" build/mlp1/READELF.txt
-          grep -F "Shared library: [libasound.so.2]" build/mlp1/READELF.txt
-          grep -F "Shared library: [libavformat.so.58]" build/mlp1/READELF.txt
-          grep -F "Shared library: [libavcodec.so.58]" build/mlp1/READELF.txt
-          grep -F "Shared library: [libavutil.so.56]" build/mlp1/READELF.txt
-          grep -F "Shared library: [libswresample.so.3]" build/mlp1/READELF.txt
-          grep -F "Shared library: [libswscale.so.5]" build/mlp1/READELF.txt
-          grep -F "Shared library: [librockchip_mpp.so.1]" build/mlp1/READELF.txt
+          audit() {
+            platform="$1" image="$2"
+            shift 2
+            docker run --rm \
+              -v "$GITHUB_WORKSPACE/VideoFromHell/build/$platform/package/VideoFromHell.pak/bin:/artifact:ro" \
+              "$image" bash -c '"$READELF" -d /artifact/videofromhell' | tee "build/$platform/READELF.txt"
+            for library in libSDL2-2.0.so.0 libasound.so.2 "$@"; do
+              grep -F "Shared library: [$library]" "build/$platform/READELF.txt"
+            done
+          }
+          audit mlp1 "$TOOLCHAIN" libavformat.so.58 libavcodec.so.58 libavutil.so.56 \
+            libswresample.so.3 libswscale.so.5 librockchip_mpp.so.1
+          for platform in mlp1-xylem rgdsplus-xylem; do
+            audit "$platform" "$XYLEM_TOOLCHAIN" libavformat.so.62 libavcodec.so.62 \
+              libavutil.so.60 libswresample.so.6 libswscale.so.9
+          done
 
       - name: Create draft release
         working-directory: VideoFromHell
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          artifact="build/mlp1/VideoFromHell.pak.zip"
-          checksum_file="build/mlp1/SHA256SUMS"
-          notes="build/mlp1/release-notes.md"
-          sha256sum "$artifact" > "$checksum_file"
+          checksum_file="dist/SHA256SUMS"
+          notes="dist/release-notes.md"
           cp "docs/release-notes-$GITHUB_REF_NAME.md" "$notes"
           printf '\n## SHA-256\n\n```\n' >> "$notes"
           cat "$checksum_file" >> "$notes"
           printf '```\n' >> "$notes"
           gh release create "$GITHUB_REF_NAME" \
-            "$artifact" \
+            dist/VideoFromHell.pak.zip \
+            dist/VideoFromHell.mlp1-xylem.pak.zip \
+            dist/VideoFromHell.rgdsplus-xylem.pak.zip \
             "$checksum_file" \
             --repo "$GITHUB_REPOSITORY" \
             --draft \

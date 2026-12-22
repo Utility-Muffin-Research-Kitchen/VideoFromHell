@@ -7,6 +7,11 @@ import re
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+ARTIFACTS = {
+    "mlp1": "VideoFromHell.pak.zip",
+    "mlp1-xylem": "VideoFromHell.mlp1-xylem.pak.zip",
+    "rgdsplus-xylem": "VideoFromHell.rgdsplus-xylem.pak.zip",
+}
 
 
 def load(path: str) -> dict:
@@ -21,29 +26,39 @@ def require(condition: bool, message: str) -> None:
 manifest = load("pak/pak.json")
 metadata = load("pakrat.json")
 release_lock = load("release-lock.json")
+makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
 
 require(metadata.get("schema") == 1, "Pak Rat schema must be 1")
 require(metadata.get("id") == "org.umrk.videofromhell", "unexpected app id")
 require("compat" not in metadata, "compatibility packages are not supported")
+version = str(manifest.get("pak_version", ""))
+require(re.fullmatch(r"\d+\.\d+\.\d+", version) is not None, "invalid version")
 packages = metadata.get("leaf", {}).get("packages")
-require(isinstance(packages, list) and len(packages) == 1, "expected one Leaf package")
-package = packages[0]
-require(package.get("platform") == "mlp1", "only mlp1 may be published")
-require(package.get("version") == manifest.get("pak_version"), "metadata/manifest version mismatch")
-require(re.fullmatch(r"\d+\.\d+\.\d+", str(package.get("version", ""))) is not None, "invalid version")
-require(package.get("artifact_name") == "VideoFromHell.pak.zip", "unexpected artifact name")
-require(package.get("install_name") == "VideoFromHell.pak", "unexpected install name")
-require(package.get("runtime_manifest_path") == "pak.json", "unexpected manifest path")
-require(package.get("package_dir") == "build/mlp1/package/VideoFromHell.pak", "unexpected package dir")
-require(package.get("build_command") == ["make", "package-platform", "PLATFORM=mlp1"], "unexpected build command")
+require(isinstance(packages, list) and
+        [package.get("platform") for package in packages] == list(ARTIFACTS),
+        f"expected the Leaf packages {', '.join(ARTIFACTS)}")
+for package in packages:
+    platform = package["platform"]
+    require(package.get("version") == version, f"{platform}: metadata/manifest version mismatch")
+    require(package.get("artifact_name") == ARTIFACTS[platform], f"{platform}: unexpected artifact name")
+    require(package.get("install_name") == "VideoFromHell.pak", f"{platform}: unexpected install name")
+    require(package.get("runtime_manifest_path") == "pak.json", f"{platform}: unexpected manifest path")
+    require(package.get("package_dir") == f"build/{platform}/package/VideoFromHell.pak",
+            f"{platform}: unexpected package dir")
+    require(package.get("build_command") == ["make", "package-platform", f"PLATFORM={platform}"],
+            f"{platform}: unexpected build command")
 
-require((ROOT / f"docs/release-notes-v{package.get('version')}.md").is_file(),
+require((ROOT / f"docs/release-notes-v{version}.md").is_file(),
         "missing docs/release-notes-v<version>.md for the release workflow")
-require(re.fullmatch(r"[0-9a-f]{40}", str(release_lock.get("catastrophe_commit", ""))) is not None,
-        "Catastrophe commit must be a full SHA")
-require(re.fullmatch(r"[0-9a-f]{40}", str(release_lock.get("jawaka_commit", ""))) is not None,
-        "Jawaka commit must be a full SHA")
-require("@sha256:" in str(release_lock.get("mlp1_toolchain_image", "")),
-        "toolchain image must be digest-pinned")
+for key in ("catastrophe_commit", "jawaka_commit", "xylem_catastrophe_commit"):
+    require(re.fullmatch(r"[0-9a-f]{40}", str(release_lock.get(key, ""))) is not None,
+            f"{key} must be a full SHA")
+for key in ("mlp1_toolchain_image", "xylem_toolchain_image"):
+    require("@sha256:" in str(release_lock.get(key, "")), f"{key} must be digest-pinned")
+for variable, key in (("XYLEM_IMAGE", "xylem_toolchain_image"),
+                      ("XYLEM_CATASTROPHE_REF", "xylem_catastrophe_commit")):
+    match = re.search(rf"^{variable} [?:]= (\S+)$", makefile, re.MULTILINE)
+    require(match is not None and match.group(1) == release_lock[key],
+            f"Makefile {variable} must match release-lock.json {key}")
 
 print("pakrat-metadata-check: PASS")

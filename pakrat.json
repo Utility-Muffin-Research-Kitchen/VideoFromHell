@@ -3,7 +3,7 @@
   "id": "org.umrk.videofromhell",
   "name": "Video From Hell",
   "summary": "Play local video files on Leaf.",
-  "description": "A Catastrophe-native video player for Leaf on the Miniloong Pocket 1. Browse videos from either SD card and play them with the device hardware decoder.",
+  "description": "A Catastrophe-native video player for Leaf on the Miniloong Pocket 1 and the Anbernic RG DS Plus. Browse videos from either SD card and play them with the device hardware decoder.",
   "author": "Utility Muffin Research Kitchen",
   "repo_url": "https://github.com/Utility-Muffin-Research-Kitchen/VideoFromHell",
   "categories": [
@@ -23,6 +23,32 @@
           "make",
           "package-platform",
           "PLATFORM=mlp1"
+        ]
+      },
+      {
+        "platform": "mlp1-xylem",
+        "version": "0.3.3",
+        "artifact_name": "VideoFromHell.mlp1-xylem.pak.zip",
+        "install_name": "VideoFromHell.pak",
+        "runtime_manifest_path": "pak.json",
+        "package_dir": "build/mlp1-xylem/package/VideoFromHell.pak",
+        "build_command": [
+          "make",
+          "package-platform",
+          "PLATFORM=mlp1-xylem"
+        ]
+      },
+      {
+        "platform": "rgdsplus-xylem",
+        "version": "0.3.3",
+        "artifact_name": "VideoFromHell.rgdsplus-xylem.pak.zip",
+        "install_name": "VideoFromHell.pak",
+        "runtime_manifest_path": "pak.json",
+        "package_dir": "build/rgdsplus-xylem/package/VideoFromHell.pak",
+        "build_command": [
+          "make",
+          "package-platform",
+          "PLATFORM=rgdsplus-xylem"
         ]
       }
     ]

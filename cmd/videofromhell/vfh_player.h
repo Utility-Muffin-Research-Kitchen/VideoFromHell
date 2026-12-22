@@ -23,6 +23,17 @@ typedef struct {
     char title[VFH_PLAYER_CHAPTER_TITLE_MAX];
 } vfh_player_chapter;
 
+/* Counters since the film was opened, for the log and for measurements. */
+typedef struct {
+    bool hardware;
+    unsigned long decoded;
+    unsigned long shown;
+    unsigned long dropped;      /* replaced by a newer due frame before being shown */
+    unsigned long errors;
+    int queued;
+    double worst_lateness;      /* seconds behind the clock, since the last call */
+} vfh_player_stats;
+
 /* The player owns one demux context and three bounded worker lanes: demux,
    video decode, and audio decode/output. Renderer work remains with the caller. */
 vfh_player *vfh_player_create(void);
@@ -30,6 +41,19 @@ void vfh_player_destroy(vfh_player *player);
 
 bool vfh_player_open(vfh_player *player, const char *path, char *error, int error_size);
 void vfh_player_close(vfh_player *player);
+
+/* Seconds until the next picture is due, negative while paused or when none is
+   ready. */
+double vfh_player_next_frame_in(vfh_player *player);
+
+/* xylem: whether vfh_player_take_due_video_frame() may return AV_PIX_FMT_DRM_PRIME
+   frames, which only vfh_gl_video.h can draw. Off by default; set it before
+   opening. Without it video decodes in software. */
+void vfh_player_allow_hardware_frames(vfh_player *player, bool allowed);
+/* Such a frame turned out not to be drawable: continue in software. */
+void vfh_player_reject_hardware_frames(vfh_player *player);
+
+void vfh_player_get_stats(vfh_player *player, vfh_player_stats *out_stats);
 
 void vfh_player_set_paused(vfh_player *player, bool paused);
 bool vfh_player_is_paused(const vfh_player *player);
