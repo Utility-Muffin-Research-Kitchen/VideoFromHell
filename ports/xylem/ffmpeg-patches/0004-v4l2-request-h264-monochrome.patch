@@ -1,0 +1,28 @@
+From 19655e85b3ef6c3be50856626b391ed57b9ec7fc Mon Sep 17 00:00:00 2001
+From: Kevin Vranken <29517264+Helaas@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 21:04:59 +0100
+Subject: [PATCH] avcodec/v4l2_request_h264: Leave monochrome to software
+
+---
+ libavcodec/v4l2_request_h264.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/libavcodec/v4l2_request_h264.c b/libavcodec/v4l2_request_h264.c
+index 5abf631..bfd3d75 100644
+--- a/libavcodec/v4l2_request_h264.c
++++ b/libavcodec/v4l2_request_h264.c
+@@ -499,6 +499,11 @@ static int v4l2_request_h264_init(AVCodecContext *avctx)
+ 
+     fill_sps(&sps, h);
+ 
++    /* Monochrome is output as NV12 with a chroma plane the hardware leaves as
++     * it was. */
++    if (!sps.chroma_format_idc)
++        return AVERROR(ENOSYS);
++
+     return ff_v4l2_request_init(avctx, control, FF_ARRAY_ELEMS(control),
+                                 v4l2_request_h264_post_frames_ctx);
+ }
+-- 
+2.98.0
+

@@ -27,6 +27,8 @@ jobs:
               output.write(f"catastrophe_commit={lock['catastrophe_commit']}\n")
               output.write(f"jawaka_commit={lock['jawaka_commit']}\n")
               output.write(f"toolchain={lock['mlp1_toolchain_image']}\n")
+              output.write(f"xylem_catastrophe_commit={lock['xylem_catastrophe_commit']}\n")
+              output.write(f"xylem_toolchain={lock['xylem_toolchain_image']}\n")
           PY
 
       - name: Checkout pinned Catastrophe
@@ -35,6 +37,13 @@ jobs:
           repository: Utility-Muffin-Research-Kitchen/Catastrophe
           ref: ${{ steps.release-lock.outputs.catastrophe_commit }}
           path: Catastrophe
+
+      - name: Checkout pinned Catastrophe for xylem
+        uses: actions/checkout@v4
+        with:
+          repository: Utility-Muffin-Research-Kitchen/Catastrophe
+          ref: ${{ steps.release-lock.outputs.xylem_catastrophe_commit }}
+          path: Catastrophe-xylem
 
       - name: Checkout pinned Jawaka
         uses: actions/checkout@v4
@@ -72,3 +81,10 @@ jobs:
         env:
           MLP1_TOOLCHAIN_IMAGE: ${{ steps.release-lock.outputs.toolchain }}
         run: make package-smoke
+
+      - name: Build and smoke-test the xylem packages
+        working-directory: VideoFromHell
+        env:
+          XYLEM_IMAGE: ${{ steps.release-lock.outputs.xylem_toolchain }}
+          XYLEM_CATASTROPHE_DIR: ${{ github.workspace }}/Catastrophe-xylem
+        run: make package-smoke-xylem

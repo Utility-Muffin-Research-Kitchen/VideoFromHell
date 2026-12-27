@@ -2,5 +2,7 @@
   "schema": 1,
   "catastrophe_commit": "a32c24871f0713e9fc85f067444386761fba669e",
   "jawaka_commit": "043e7bb1d3dbd367917ac9741b54baac6af04b45",
-  "mlp1_toolchain_image": "ghcr.io/utility-muffin-research-kitchen/mlp1-toolchain@sha256:fb735b6f7392409940242d20a692504093226ffd32c2d3029ff677e448b3a588"
+  "mlp1_toolchain_image": "ghcr.io/utility-muffin-research-kitchen/mlp1-toolchain@sha256:fb735b6f7392409940242d20a692504093226ffd32c2d3029ff677e448b3a588",
+  "xylem_catastrophe_commit": "ecc90d27c0e1552dbb08b477fbbb658441b4e21f",
+  "xylem_toolchain_image": "ghcr.io/utility-muffin-research-kitchen/xylem-toolchain@sha256:060271ce8aa5d90043ed1b753da5c76e459d2fbd28628a4bfa96e0ae7eff40e7"
 }
