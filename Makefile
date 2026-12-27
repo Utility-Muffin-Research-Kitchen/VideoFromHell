@@ -22,6 +22,8 @@ else
 XYLEM_CAT_READY := $(XYLEM_CATASTROPHE_DIR)/include/catastrophe.h
 endif
 
+XYLEM_FFMPEG_VERSION := $(shell sed -n 's/^FFMPEG_VERSION=//p' scripts/build-xylem-ffmpeg.sh)
+
 CJSON_DIR ?= ../Jawaka/third_party/cjson
 STUB_SOURCES := third_party/ffmpeg/stub/vfh_avformat_stub.c \
 	third_party/ffmpeg/stub/vfh_avcodec_stub.c \
@@ -33,6 +35,11 @@ STUB_SOURCES := third_party/ffmpeg/stub/vfh_avformat_stub.c \
 .PHONY: package-platform package-mlp1 package-mlp1-xylem package-rgdsplus-xylem package-xylem \
 	package-archive package-archive-xylem package-smoke package-smoke-xylem package-smoke-all \
 	dist-pakrat decode-check-xylem mlp1 probe-mlp1 player-smoke-mlp1 media-smoke-mlp1 media-fixture-smoke-mlp1 test pakrat-metadata-check stubs-test sources-test library-test art-test osd-test resume-test queue-test status-test srt-test launch-test clean
+
+# The packages share their downloads and their FFmpeg, which two builds at once
+# would delete under each other. Inside the containers the compilers still run in
+# parallel.
+.NOTPARALLEL:
 
 test: pakrat-metadata-check stubs-test sources-test library-test art-test osd-test resume-test queue-test status-test srt-test launch-test
 
@@ -185,6 +192,8 @@ package-xylem: $(XYLEM_CAT_READY)
 	chmod 755 "$$pkg/bin/videofromhell"; \
 	cp $(XYLEM_FFMPEG)/lib/*.so.* "$$pkg/lib/"; \
 	cp $(XYLEM_FFMPEG)/licenses/* "$$pkg/licenses/FFmpeg/"; \
+	sed "s/@VERSION@/$(PAK_VERSION)/g" $(XYLEM_FFMPEG)/licenses/FFMPEG-SOURCE.txt \
+		> "$$pkg/licenses/FFmpeg/FFMPEG-SOURCE.txt"; \
 	echo "=== Packaged: $$pkg ==="
 
 # Test-only: decodes a file through the player's hardware path and prints the
@@ -223,11 +232,14 @@ package-smoke-xylem: package-archive-xylem
 
 package-smoke-all: package-smoke package-smoke-xylem
 
-# Every archive a release publishes, with their checksums.
+# Every file a release publishes, with their checksums: the archives, and the
+# source of the FFmpeg that the xylem ones modify.
 dist-pakrat: package-archive package-archive-xylem
 	@cp "$(MLP1_ARCHIVE)" dist/VideoFromHell.pak.zip
+	@cp "build/ffmpeg-src/ffmpeg-$(XYLEM_FFMPEG_VERSION).tar.xz" dist/
 	@cd dist && python3 -c 'import hashlib, pathlib, sys; [print(hashlib.sha256(pathlib.Path(name).read_bytes()).hexdigest(), "", name) for name in sys.argv[1:]]' \
-		VideoFromHell.pak.zip VideoFromHell.mlp1-xylem.pak.zip VideoFromHell.rgdsplus-xylem.pak.zip | tee SHA256SUMS
+		VideoFromHell.pak.zip VideoFromHell.mlp1-xylem.pak.zip VideoFromHell.rgdsplus-xylem.pak.zip \
+		ffmpeg-$(XYLEM_FFMPEG_VERSION).tar.xz | tee SHA256SUMS
 
 clean:
 	rm -rf build dist ports/*/build ports/*/pak/bin

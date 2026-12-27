@@ -112,6 +112,10 @@ def main() -> None:
             fail(f"launch.sh must default PLATFORM to {board}")
         if not list((package / "licenses" / "FFmpeg").glob("*.patch")):
             fail("the patches of the modified FFmpeg are missing from licenses/FFmpeg/")
+        source = (package / "licenses" / "FFmpeg" / "FFMPEG-SOURCE.txt").read_text(encoding="utf-8")
+        for link in (f"/releases/tag/v{args.version}\n", f"/blob/v{args.version}/ports/xylem/build-ffmpeg.sh\n"):
+            if link not in source:
+                fail(f"FFMPEG-SOURCE.txt must link {link.strip()}")
     if binary_path.read_bytes()[:4] != b"\x7fELF":
         fail("videofromhell is not an ELF binary")
     check_ffmpeg_runtime(package, binary_path, args.platform)

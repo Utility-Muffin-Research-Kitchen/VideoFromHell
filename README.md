@@ -94,7 +94,7 @@ make -C VideoFromHell package-smoke
 make -C VideoFromHell package-smoke-xylem
 ```
 
-`make test` runs metadata validation plus source resolution, merged-library, artwork, OSD, resume/playback-store, queue, live-status IPC, and SRT parser suites. `make package-smoke` builds the aarch64 package in the shared toolchain container, creates a deterministic `build/mlp1/VideoFromHell.pak.zip`, and verifies its contents, modes, manifest, and checksum. `make package-smoke-xylem` does the same for both xylem packages in `dist/`. It needs only Docker: it fetches the Catastrophe commit pinned in `release-lock.json` into `build/deps/` unless you set `XYLEM_CATASTROPHE_DIR`. `make dist-pakrat` builds all three archives with `dist/SHA256SUMS`.
+`make test` runs metadata validation plus source resolution, merged-library, artwork, OSD, resume/playback-store, queue, live-status IPC, and SRT parser suites. `make package-smoke` builds the aarch64 package in the shared toolchain container, creates a deterministic `build/mlp1/VideoFromHell.pak.zip`, and verifies its contents, modes, manifest, and checksum. `make package-smoke-xylem` does the same for both xylem packages in `dist/`. It needs only Docker: it fetches the Catastrophe commit pinned in `release-lock.json` into `build/deps/` unless you set `XYLEM_CATASTROPHE_DIR`. `make dist-pakrat` builds what a release publishes: all three archives, the FFmpeg source that the xylem packages are built from, and `dist/SHA256SUMS`.
 
 Useful narrower targets:
 
@@ -121,4 +121,4 @@ make -C VideoFromHell media-fixture-smoke-mlp1
 
 ## Credits
 
-FFmpeg (LGPL-2.1-or-later) is shipped as shared libraries in the pak's `lib/`, unmodified on `mlp1` and with the patches above on xylem. Its license, the exact source and configure line, and those patches are in `licenses/FFmpeg/`. On `mlp1`, Rockchip MPP is dynamically linked to the device vendor runtime. Catastrophe and Leaf are UMRK projects; see [LICENSE](LICENSE) for this app's MIT license.
+FFmpeg (LGPL-2.1-or-later) is shipped as shared libraries in the pak's `lib/`, unmodified on `mlp1` and with the patches above on xylem. Its license, the exact source and configure line, and those patches are in `licenses/FFmpeg/`. Releases with xylem packages also carry the FFmpeg source itself. On `mlp1`, Rockchip MPP is dynamically linked to the device vendor runtime. Catastrophe and Leaf are UMRK projects; see [LICENSE](LICENSE) for this app's MIT license.

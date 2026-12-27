@@ -120,6 +120,7 @@ jobs:
             dist/VideoFromHell.pak.zip \
             dist/VideoFromHell.mlp1-xylem.pak.zip \
             dist/VideoFromHell.rgdsplus-xylem.pak.zip \
+            dist/ffmpeg-*.tar.xz \
             "$checksum_file" \
             --repo "$GITHUB_REPOSITORY" \
             --draft \

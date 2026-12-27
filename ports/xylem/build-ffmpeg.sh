@@ -135,13 +135,16 @@ done
 cp COPYING.LGPLv2.1 /out/licenses/COPYING.LGPLv2.1
 cp /tmp/dav1d-build/src/COPYING /out/licenses/dav1d-COPYING
 cp /src/patches/*.patch /out/licenses/
+REPOSITORY=https://github.com/Utility-Muffin-Research-Kitchen/VideoFromHell
+# The Makefile fills in @VERSION@ when it makes a package.
 {
   echo "FFmpeg $FFMPEG_VERSION with patches, built for Video From Hell (LGPL-2.1-or-later)."
   echo "Source: $FFMPEG_URL"
+  echo "Also attached to this version's release: $REPOSITORY/releases/tag/v@VERSION@"
   echo "SHA-256: $FFMPEG_SHA256"
   echo "Patches, in order, shipped next to this file:"
   (cd /src/patches && sha256sum ./*.patch | sed 's/^/  /')
-  echo "Build script: https://github.com/Utility-Muffin-Research-Kitchen/VideoFromHell/blob/main/ports/xylem/build-ffmpeg.sh"
+  echo "Build script: $REPOSITORY/blob/v@VERSION@/ports/xylem/build-ffmpeg.sh"
   echo "Configure:"
   sed -n 's/^#define FFMPEG_CONFIGURATION "\(.*\)"$/\1/p' config.h
   echo
