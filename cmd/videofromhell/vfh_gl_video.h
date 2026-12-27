@@ -17,7 +17,8 @@ vfh_gl_video *vfh_gl_video_create(SDL_Renderer *renderer);
 void vfh_gl_video_destroy(vfh_gl_video *video);
 
 /* Takes ownership of an AV_PIX_FMT_DRM_PRIME frame, also on failure. On false
- * the previous frame stays current. */
+ * nothing new is shown: the previous frame stays current when this one could not
+ * be imported, and none is current after a GL error. */
 bool vfh_gl_video_set_frame(vfh_gl_video *video, AVFrame *frame);
 bool vfh_gl_video_has_frame(const vfh_gl_video *video);
 

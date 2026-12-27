@@ -3,9 +3,11 @@
 #include <errno.h>
 #include <pthread.h>
 #include <spawn.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <libavutil/hwcontext.h>
@@ -18,8 +20,19 @@ extern char **environ;
  * logged. */
 #define VFH_XYLEM_VIDEO "/usr/sbin/xylem-video"
 
+/* It gives up after 2 seconds itself. Past this, counted from its start, it is
+ * stuck, and films play in software until it does return. */
+#define VFH_PREPARE_LIMIT_MS 5000
+
 static pthread_mutex_t vfh_prepare_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pid_t vfh_prepare_pid;
+static int64_t vfh_prepare_started_ms;
+
+static int64_t vfh_v4l2_now_ms(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
 
 typedef struct {
     bool offered;
@@ -32,24 +45,37 @@ void vfh_v4l2_prepare(void) {
         char *const arguments[] = { VFH_XYLEM_VIDEO, "on", NULL };
         pid_t pid = 0;
         int error = posix_spawn(&pid, VFH_XYLEM_VIDEO, NULL, NULL, arguments, environ);
-        if (error == 0) vfh_prepare_pid = pid;
-        else fprintf(stderr, "videofromhell: %s did not start (%d)\n", VFH_XYLEM_VIDEO, error);
+        if (error == 0) {
+            vfh_prepare_pid = pid;
+            vfh_prepare_started_ms = vfh_v4l2_now_ms();
+        } else fprintf(stderr, "videofromhell: %s did not start (%d)\n", VFH_XYLEM_VIDEO, error);
     }
     pthread_mutex_unlock(&vfh_prepare_mutex);
 }
 
-static void vfh_v4l2_wait_prepared(void) {
+/* False while the drivers are still loading after the limit. */
+static bool vfh_v4l2_wait_prepared(void) {
+    bool ready = true;
     pthread_mutex_lock(&vfh_prepare_mutex);
-    if (vfh_prepare_pid > 0) {
+    while (vfh_prepare_pid > 0) {
         int status = 0;
-        pid_t done;
-        do done = waitpid(vfh_prepare_pid, &status, 0);
-        while (done < 0 && errno == EINTR);
+        pid_t done = waitpid(vfh_prepare_pid, &status, WNOHANG);
+        if (done < 0 && errno == EINTR) continue;
+        if (done == 0) {
+            if (vfh_v4l2_now_ms() - vfh_prepare_started_ms >= VFH_PREPARE_LIMIT_MS) {
+                fprintf(stderr, "videofromhell: the hardware decoders are still loading\n");
+                ready = false;
+                break;
+            }
+            usleep(10000);
+            continue;
+        }
         if (done == vfh_prepare_pid && (!WIFEXITED(status) || WEXITSTATUS(status) != 0))
             fprintf(stderr, "videofromhell: not every hardware decoder is available\n");
         vfh_prepare_pid = 0;
     }
     pthread_mutex_unlock(&vfh_prepare_mutex);
+    return ready;
 }
 
 /* The renderer samples 4:2:0 only. The hardware also decodes H.264 4:2:2, which
@@ -84,7 +110,7 @@ bool vfh_v4l2_open(AVCodecContext **out, const AVCodecParameters *parameters) {
     *out = NULL;
     if (!parameters || (parameters->codec_id != AV_CODEC_ID_H264 &&
                         parameters->codec_id != AV_CODEC_ID_HEVC)) return false;
-    vfh_v4l2_wait_prepared();
+    if (!vfh_v4l2_wait_prepared()) return false;
 
     const AVCodec *codec = avcodec_find_decoder(parameters->codec_id);
     AVCodecContext *context = codec ? avcodec_alloc_context3(codec) : NULL;

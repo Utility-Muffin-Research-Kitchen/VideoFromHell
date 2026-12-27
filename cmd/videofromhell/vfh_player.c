@@ -536,9 +536,10 @@ static bool vfh_open_decoder(AVFormatContext *format, int stream_index,
                              bool threaded, AVCodecContext **out_context);
 
 /* The hardware turned this stream down, failed on it, or produced frames the
-   renderer cannot draw. Decode it in software from here on: the current
-   position is read again, so nothing is skipped. Runs on the video thread,
-   which owns video_codec while playback is active. */
+   renderer cannot draw. Decode it in software from here on. Like every seek, this
+   one lands on the keyframe before the current position: nothing is skipped, but
+   a film that got this far plays the piece since that keyframe again. Runs on
+   the video thread, which owns video_codec while playback is active. */
 static bool vfh_video_use_software(vfh_player *player, const char *why) {
     AVCodecContext *software = NULL;
     fprintf(stderr, "videofromhell: %s; decoding in software\n", why);

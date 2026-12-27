@@ -205,14 +205,6 @@ vfh_gl_video *vfh_gl_video_create(SDL_Renderer *renderer) {
         why = "the shader did not build";
         goto failed;
     }
-    video->GenTextures(1, &video->texture);
-    video->ActiveTexture(GL_TEXTURE0 + VFH_GL_UNIT);
-    video->BindTexture(GL_TEXTURE_EXTERNAL_OES, video->texture);
-    video->TexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    video->TexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    video->TexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    video->TexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    video->ActiveTexture(GL_TEXTURE0);
     return video;
 
 failed:
@@ -220,6 +212,28 @@ failed:
     if (video->program) video->DeleteProgram(video->program);
     free(video);
     return NULL;
+}
+
+/* Binds the texture on our unit, which it leaves active. */
+static void vfh_gl_bind_texture(vfh_gl_video *video) {
+    video->ActiveTexture(GL_TEXTURE0 + VFH_GL_UNIT);
+    if (video->texture) {
+        video->BindTexture(GL_TEXTURE_EXTERNAL_OES, video->texture);
+        return;
+    }
+    video->GenTextures(1, &video->texture);
+    video->BindTexture(GL_TEXTURE_EXTERNAL_OES, video->texture);
+    video->TexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    video->TexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    video->TexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    video->TexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+}
+
+/* A texture holds on to the last buffer it was given, also after its image is
+ * gone. Only deleting it lets go. */
+static void vfh_gl_drop_texture(vfh_gl_video *video) {
+    video->DeleteTextures(1, &video->texture);
+    video->texture = 0;
 }
 
 static void vfh_gl_release(vfh_gl_video *video, vfh_gl_frame *frame) {
@@ -260,12 +274,12 @@ void vfh_gl_video_clear(vfh_gl_video *video) {
     (void)SDL_RenderFlush(video->renderer);
     vfh_gl_retire_current(video);
     vfh_gl_reap(video, 0);
+    vfh_gl_drop_texture(video);
 }
 
 void vfh_gl_video_destroy(vfh_gl_video *video) {
     if (!video) return;
     vfh_gl_video_clear(video);
-    video->DeleteTextures(1, &video->texture);
     video->DeleteProgram(video->program);
     free(video);
 }
@@ -362,12 +376,12 @@ bool vfh_gl_video_set_frame(vfh_gl_video *video, AVFrame *frame) {
     video->current.image = image;
 
     while (video->GetError() != GL_NO_ERROR) { }
-    video->ActiveTexture(GL_TEXTURE0 + VFH_GL_UNIT);
-    video->BindTexture(GL_TEXTURE_EXTERNAL_OES, video->texture);
+    vfh_gl_bind_texture(video);
     video->ImageTargetTexture(GL_TEXTURE_EXTERNAL_OES, (GLeglImageOES)image);
     video->ActiveTexture(GL_TEXTURE0);
     if (video->GetError() != GL_NO_ERROR) {
         vfh_gl_release(video, &video->current);
+        vfh_gl_drop_texture(video);
         return false;
     }
 

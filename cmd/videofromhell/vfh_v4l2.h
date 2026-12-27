@@ -13,11 +13,12 @@
  * packets went in; vfh_v4l2_refused() says so then. */
 
 /* Start loading the decoder drivers, which xylem does not load at boot. Returns
- * at once; vfh_v4l2_open() waits for the result. */
+ * at once; vfh_v4l2_open() waits for the result, up to 5 seconds after this. */
 void vfh_v4l2_prepare(void);
 
-/* False when the codec has no hardware decoder or the device cannot be opened.
- * The caller then opens the software decoder. */
+/* False when the codec has no hardware decoder, the drivers are not there in
+ * time, or the device cannot be opened. The caller then opens the software
+ * decoder. */
 bool vfh_v4l2_open(AVCodecContext **out, const AVCodecParameters *parameters);
 
 /* The driver or the frame format did not suit this stream, so the context has
