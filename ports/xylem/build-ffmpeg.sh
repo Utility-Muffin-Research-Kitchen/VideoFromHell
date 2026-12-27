@@ -12,6 +12,7 @@
 #   0002  the two EXT_SPS_*_RPS controls rkvdec needs to decode HEVC correctly
 #   0003  report frames the driver failed to decode
 #   0004  leave monochrome H.264 to software
+#   0005  do not crash on a damaged picture that never started
 #
 # LGPL-2.1+ only (no --enable-gpl / --enable-nonfree), shared libraries, and
 # nothing autodetected from the sysroot. The demuxers, decoders and parsers are

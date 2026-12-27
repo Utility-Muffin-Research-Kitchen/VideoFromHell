@@ -1,0 +1,55 @@
+From c7485b1e9c93a3dd40a8a9af8f82aa59c0fb378f Mon Sep 17 00:00:00 2001
+From: Kevin Vranken <29517264+Helaas@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 22:44:35 +0100
+Subject: [PATCH] avcodec/v4l2_request: Refuse a picture without an OUTPUT
+ buffer
+
+A damaged stream can end a picture that never got through start_frame(),
+for example when the header of its first slice is bad. Such a picture has
+no OUTPUT buffer, and queueing it crashed. Also forget the buffer once it
+is queued, so nothing is added to it afterwards.
+---
+ libavcodec/v4l2_request.c | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/libavcodec/v4l2_request.c b/libavcodec/v4l2_request.c
+index 8617820..19ce151 100644
+--- a/libavcodec/v4l2_request.c
++++ b/libavcodec/v4l2_request.c
+@@ -344,6 +344,10 @@ int ff_v4l2_request_append_output(AVCodecContext *avctx,
+ {
+     V4L2RequestContext *ctx = v4l2_request_context(avctx);
+ 
++    // No start_frame() for this picture, or it failed
++    if (!pic->output)
++        return AVERROR(EINVAL);
++
+     // Append data to OUTPUT buffer and ensure there is enough space for padding
+     if (pic->output->bytesused + size + AV_INPUT_BUFFER_PADDING_SIZE <= pic->output->size) {
+         memcpy(pic->output->addr + pic->output->bytesused, data, size);
+@@ -366,6 +370,13 @@ static int v4l2_request_queue_decode(AVCodecContext *avctx,
+     uint32_t flags;
+     int ret;
+ 
++    /*
++     * A damaged stream can end a picture that never got through start_frame(),
++     * e.g. when the header of its first slice is bad.
++     */
++    if (!pic->output)
++        return AVERROR(EINVAL);
++
+     if (first_slice) {
+         /*
+          * Wait on dequeue of the target CAPTURE buffer. Otherwise V4L2 decoder
+@@ -465,6 +476,8 @@ static int v4l2_request_queue_decode(AVCodecContext *avctx,
+ 
+     ret = 0;
+ fail:
++    // The buffer belongs to the driver now, or goes back to the queue
++    pic->output = NULL;
+     ff_mutex_unlock(&ctx->mutex);
+     return ret;
+ }
+-- 
+2.98.0
+
