@@ -75,17 +75,15 @@ jobs:
       - name: Build and validate exact packages
         working-directory: VideoFromHell
         env:
-          MLP1_TOOLCHAIN_IMAGE: ${{ steps.release-lock.outputs.toolchain }}
           XYLEM_IMAGE: ${{ steps.release-lock.outputs.xylem_toolchain }}
           XYLEM_CATASTROPHE_DIR: ${{ github.workspace }}/Catastrophe-xylem
         run: |
-          make package-smoke-all
+          make package-smoke-xylem
           make dist-pakrat
 
       - name: Audit dynamic dependencies
         working-directory: VideoFromHell
         env:
-          TOOLCHAIN: ${{ steps.release-lock.outputs.toolchain }}
           XYLEM_TOOLCHAIN: ${{ steps.release-lock.outputs.xylem_toolchain }}
         run: |
           audit() {
@@ -98,8 +96,6 @@ jobs:
               grep -F "Shared library: [$library]" "build/$platform/READELF.txt"
             done
           }
-          audit mlp1 "$TOOLCHAIN" libavformat.so.58 libavcodec.so.58 libavutil.so.56 \
-            libswresample.so.3 libswscale.so.5 librockchip_mpp.so.1
           for platform in mlp1-xylem rgdsplus-xylem; do
             audit "$platform" "$XYLEM_TOOLCHAIN" libavformat.so.62 libavcodec.so.62 \
               libavutil.so.60 libswresample.so.6 libswscale.so.9
@@ -117,7 +113,6 @@ jobs:
           cat "$checksum_file" >> "$notes"
           printf '```\n' >> "$notes"
           gh release create "$GITHUB_REF_NAME" \
-            dist/VideoFromHell.pak.zip \
             dist/VideoFromHell.mlp1-xylem.pak.zip \
             dist/VideoFromHell.rgdsplus-xylem.pak.zip \
             dist/ffmpeg-*.tar.xz \

@@ -1,4 +1,4 @@
-# Video From Hell 0.3.4
+# Video From Hell 0.4.0
 
 Video From Hell is an optional video player for Leaf on the Miniloong Pocket 1
 and the Anbernic RG DS Plus. Install or update it through Pak Rat.
@@ -10,7 +10,7 @@ and the Anbernic RG DS Plus. Install or update it through Pak Rat.
   1.0, 10-bit videos included. A video the hardware can't decode plays in
   software.
 
-On Leaf 0.14 nothing changes, and Pak Rat keeps offering 0.3.3 there.
+Leaf 0.14 gets no more updates. Pak Rat keeps offering 0.3.3 there.
 
 ## Known limits
 
@@ -26,7 +26,6 @@ card:
 | --- | --- | --- |
 | Miniloong Pocket 1, Leaf 1.0 | `VideoFromHell.mlp1-xylem.pak.zip` | `Apps/mlp1/` |
 | RG DS Plus, Leaf 1.0 | `VideoFromHell.rgdsplus-xylem.pak.zip` | `Apps/rgdsplus/` |
-| Miniloong Pocket 1, Leaf 0.14 | `VideoFromHell.pak.zip` | `Apps/mlp1/` |
 
 The files named `ffmpeg-...tar.xz` are the source code of the FFmpeg inside the
 packages. You don't need them to watch videos.

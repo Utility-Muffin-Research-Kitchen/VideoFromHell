@@ -94,7 +94,7 @@ make -C VideoFromHell package-smoke
 make -C VideoFromHell package-smoke-xylem
 ```
 
-`make test` runs metadata validation plus source resolution, merged-library, artwork, OSD, resume/playback-store, queue, live-status IPC, and SRT parser suites. `make package-smoke` builds the aarch64 package in the shared toolchain container, creates a deterministic `build/mlp1/VideoFromHell.pak.zip`, and verifies its contents, modes, manifest, and checksum. `make package-smoke-xylem` does the same for both xylem packages in `dist/`. It needs only Docker: it fetches the Catastrophe commit pinned in `release-lock.json` into `build/deps/` unless you set `XYLEM_CATASTROPHE_DIR`. `make dist-pakrat` builds what a release publishes: all three archives, the FFmpeg source that the xylem packages are built from, and `dist/SHA256SUMS`.
+`make test` runs metadata validation plus source resolution, merged-library, artwork, OSD, resume/playback-store, queue, live-status IPC, and SRT parser suites. `make package-smoke` builds the aarch64 package in the shared toolchain container, creates a deterministic `build/mlp1/VideoFromHell.pak.zip`, and verifies its contents, modes, manifest, and checksum. `make package-smoke-xylem` does the same for both xylem packages in `dist/`. It needs only Docker: it fetches the Catastrophe commit pinned in `release-lock.json` into `build/deps/` unless you set `XYLEM_CATASTROPHE_DIR`. `make dist-pakrat` builds what a release publishes: both xylem archives, the FFmpeg source that they are built from, and `dist/SHA256SUMS`. The stock `mlp1` package is no longer released.
 
 Useful narrower targets:
 

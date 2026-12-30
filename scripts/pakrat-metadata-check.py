@@ -8,7 +8,6 @@ import re
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 ARTIFACTS = {
-    "mlp1": "VideoFromHell.pak.zip",
     "mlp1-xylem": "VideoFromHell.mlp1-xylem.pak.zip",
     "rgdsplus-xylem": "VideoFromHell.rgdsplus-xylem.pak.zip",
 }

@@ -233,12 +233,11 @@ package-smoke-xylem: package-archive-xylem
 package-smoke-all: package-smoke package-smoke-xylem
 
 # Every file a release publishes, with their checksums: the archives, and the
-# source of the FFmpeg that the xylem ones modify.
-dist-pakrat: package-archive package-archive-xylem
-	@cp "$(MLP1_ARCHIVE)" dist/VideoFromHell.pak.zip
+# source of the FFmpeg that they modify. The stock package is no longer released.
+dist-pakrat: package-archive-xylem
 	@cp "build/ffmpeg-src/ffmpeg-$(XYLEM_FFMPEG_VERSION).tar.xz" dist/
 	@cd dist && python3 -c 'import hashlib, pathlib, sys; [print(hashlib.sha256(pathlib.Path(name).read_bytes()).hexdigest(), "", name) for name in sys.argv[1:]]' \
-		VideoFromHell.pak.zip VideoFromHell.mlp1-xylem.pak.zip VideoFromHell.rgdsplus-xylem.pak.zip \
+		VideoFromHell.mlp1-xylem.pak.zip VideoFromHell.rgdsplus-xylem.pak.zip \
 		ffmpeg-$(XYLEM_FFMPEG_VERSION).tar.xz | tee SHA256SUMS
 
 clean:
