@@ -14,7 +14,7 @@
     "packages": [
       {
         "platform": "mlp1",
-        "version": "0.3.3",
+        "version": "0.3.4",
         "artifact_name": "VideoFromHell.pak.zip",
         "install_name": "VideoFromHell.pak",
         "runtime_manifest_path": "pak.json",
@@ -27,7 +27,7 @@
       },
       {
         "platform": "mlp1-xylem",
-        "version": "0.3.3",
+        "version": "0.3.4",
         "artifact_name": "VideoFromHell.mlp1-xylem.pak.zip",
         "install_name": "VideoFromHell.pak",
         "runtime_manifest_path": "pak.json",
@@ -40,7 +40,7 @@
       },
       {
         "platform": "rgdsplus-xylem",
-        "version": "0.3.3",
+        "version": "0.3.4",
         "artifact_name": "VideoFromHell.rgdsplus-xylem.pak.zip",
         "install_name": "VideoFromHell.pak",
         "runtime_manifest_path": "pak.json",
